@@ -4616,30 +4616,6 @@ private updateAutoWeapons() {
   this.positionProjectile(projectile);
 }
 
-private createEffectAnimations() {
-  if (!this.anims.exists("fx-lightning-hit")) {
-    this.anims.create({
-      key: "fx-lightning-hit",
-      frames: this.anims.generateFrameNumbers("fx-lightning", {
-        frames: [21, 5, 0, 34, 57, 28, 22, 11],
-      }),
-      frameRate: 22,
-      repeat: 0,
-    });
-  }
-
-  if (!this.anims.exists("fx-ice-shatter-burst")) {
-    this.anims.create({
-      key: "fx-ice-shatter-burst",
-      frames: this.anims.generateFrameNumbers("fx-ice-shatter", {
-        frames: [56, 57, 58, 59, 60, 61, 62, 63],
-      }),
-      frameRate: 18,
-      repeat: 0,
-    });
-  }
-}
-
 // Toca um efeito animado no chão (coordenadas do mundo) e se destrói no fim.
 // Devolve false se a textura não existir, para o chamador usar um fallback.
 private playEffect(
