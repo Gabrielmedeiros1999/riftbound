@@ -1,6 +1,7 @@
 
 import Phaser from "phaser";
 import { getAchievements } from "../utils/achievements";
+import { fitDesignHeight } from "../utils/viewport";
 
 export class AchievementsScene extends Phaser.Scene {
   constructor() {
@@ -8,14 +9,15 @@ export class AchievementsScene extends Phaser.Scene {
   }
 
   create() {
-    const centerX = this.scale.width / 2;
+    const { width, height } = fitDesignHeight(this);
+    const centerX = width / 2;
     const achievements = getAchievements();
 
     this.add.rectangle(
       centerX,
-      this.scale.height / 2,
-      this.scale.width,
-      this.scale.height,
+      height / 2,
+      width,
+      height,
       0x0f0c0f
     );
 
@@ -66,7 +68,7 @@ export class AchievementsScene extends Phaser.Scene {
 
     const backButton = this.add.text(
       centerX,
-      this.scale.height - 45,
+      height - 45,
       "VOLTAR",
       {
         fontSize: "20px",

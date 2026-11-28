@@ -1,5 +1,6 @@
 import Phaser from "phaser";
 import { loadSettings, saveSettings } from "../utils/settings";
+import { fitDesignHeight } from "../utils/viewport";
 
 type MusicSound =
   | Phaser.Sound.WebAudioSound
@@ -16,12 +17,11 @@ export class PauseScene extends Phaser.Scene {
   }
 
   create() {
-    const { width, height } = this.scale;
-
+    const { width, height } = fitDesignHeight(this);
+    
     // Fundo escurecido, mantendo a arena visível
     this.add
       .rectangle(width / 2, height / 2, width, height, 0x080510, 0.82)
-      .setScrollFactor(0)
       .setDepth(1000);
 
     this.add

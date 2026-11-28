@@ -1,6 +1,7 @@
 import Phaser from "phaser";
 import { getBestWave } from "../utils/records";
 import { getMatchHistory } from "../utils/history";
+import { fitDesignHeight } from "../utils/viewport";
 
 type EndSceneData = {
   result: "victory" | "defeat";
@@ -16,7 +17,7 @@ export class EndScene extends Phaser.Scene {
   }
 
   create(data: EndSceneData) {
-    const { width, height } = this.scale;
+    const { width, height } = fitDesignHeight(this);
     const victory = data.result === "victory";
     const bestWave = getBestWave();
     const history = getMatchHistory();

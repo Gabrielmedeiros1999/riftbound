@@ -1,5 +1,6 @@
 import Phaser from "phaser";
 import { getPermanentStats } from "../utils/permanentStats";
+import { fitDesignHeight } from "../utils/viewport";
 
 export class StatisticsScene extends Phaser.Scene {
   constructor() {
@@ -7,14 +8,15 @@ export class StatisticsScene extends Phaser.Scene {
   }
 
   create() {
-    const centerX = this.scale.width / 2;
+    const { width, height } = fitDesignHeight(this);
+    const centerX = width / 2;
     const permanent = getPermanentStats();
 
     this.add.rectangle(
       centerX,
-      this.scale.height / 2,
-      this.scale.width,
-      this.scale.height,
+      height / 2,
+      width,
+      height,
       0x0f0c0f
     );
 
@@ -42,7 +44,7 @@ export class StatisticsScene extends Phaser.Scene {
 
     this.add.text(
       centerX,
-      this.scale.height / 2,
+      height / 2,
       statisticsText,
       {
         fontSize: "22px",
@@ -54,7 +56,7 @@ export class StatisticsScene extends Phaser.Scene {
 
     const backButton = this.add.text(
       centerX,
-      this.scale.height - 80,
+      height - 80,
       "VOLTAR",
       {
         fontSize: "22px",

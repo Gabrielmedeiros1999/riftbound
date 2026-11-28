@@ -538,6 +538,16 @@ export class ArenaScene extends Phaser.Scene {
   this.load.audio("arcane-explosion-sfx", "assets/audio/arcane-explosion.wav");
   this.load.image("proj-arrow", "assets/projectiles/arrow.png");
   this.load.image("proj-fireball", "assets/projectiles/fireball.png");
+  this.load.image("proj-frost", "assets/projectiles/frost-spear.png");
+
+  this.load.spritesheet("fx-lightning", "assets/effects/lightning-impact.png", {
+    frameWidth: 32,
+    frameHeight: 32,
+  });
+  this.load.spritesheet("fx-ice-shatter", "assets/effects/ice-shatter.png", {
+    frameWidth: 32,
+    frameHeight: 32,
+  });
 
   this.load.spritesheet(
     "hero",
@@ -1623,7 +1633,14 @@ private resolveSynergies(enemy: Enemy, amount: number, source: DamageSource): nu
 }
 
 private thermalShatter(origin: Enemy, baseDamage: number) {
-  this.createHitEffect(origin.x, origin.y, 0x7dd3fc);
+  if (
+    !this.playEffect("fx-ice-shatter", "fx-ice-shatter-burst", origin.x, origin.y, {
+      scale: 2.2,
+      yOffset: 14,
+    })
+  ) {
+    this.createHitEffect(origin.x, origin.y, 0x7dd3fc);
+  }
 
   for (const other of [...this.enemies]) {
     if (other === origin || !other.alive) continue;
@@ -1754,7 +1771,14 @@ private onEnemyKilledSynergies(enemy: Enemy) {
 
   // Estilhaço em cadeia: inimigo gelado explode e congela os vizinhos.
   if (this.synergies.has("shatter-chain") && now < status.chillUntil) {
-    this.createHitEffect(enemy.x, enemy.y, 0x7dd3fc);
+    if (
+      !this.playEffect("fx-ice-shatter", "fx-ice-shatter-burst", enemy.x, enemy.y, {
+        scale: 2.6,
+        yOffset: 14,
+      })
+    ) {
+      this.createHitEffect(enemy.x, enemy.y, 0x7dd3fc);
+    }
 
     const damage = Math.max(1, Math.ceil(this.playerDamage * 0.8));
 
@@ -1877,8 +1901,10 @@ private castLightning() {
 
   const maxTargets =
     2 + this.lightningLevel + (this.synergies.has("conductor") ? 2 : 0);
+
   const damage =
-    Math.max(1, Math.ceil(this.playerDamage * 0.8)) + (this.lightningLevel - 1);
+    Math.max(1, Math.ceil(this.playerDamage * 0.8)) +
+    (this.lightningLevel - 1);
 
   const path: Enemy[] = [];
   let current: Enemy | undefined = first;
@@ -1901,12 +1927,23 @@ private castLightning() {
       )[0];
   }
 
-  // Desenha antes do dano, enquanto os alvos ainda existem.
+  // Desenha o caminho do raio.
   this.drawLightning(path);
 
-  for (const enemy of path) {
+  // Aplica os efeitos visuais em sequência.
+  path.forEach((enemy, index) => {
+    const ex = enemy.x;
+    const ey = enemy.y;
+
+    this.time.delayedCall(index * 60, () => {
+      this.playEffect("fx-lightning", "fx-lightning-hit", ex, ey, {
+        scale: 2,
+        originY: 0.82,
+      });
+    });
+
     this.hitEnemy(enemy, damage, "lightning");
-  }
+  });
 }
 
 private drawLightning(targets: Enemy[]) {
@@ -4509,6 +4546,10 @@ private updateAutoWeapons() {
     }
 
     if (kind === "frost") {
+      if (this.textures.exists("proj-frost")) {
+        return this.add.sprite(0, 0, "proj-frost").setOrigin(0.6, 0.5);
+      }
+
       return this.add.circle(0, 0, 6, 0x7dd3fc).setStrokeStyle(2, 0xe0f2fe);
     }
 
@@ -4573,6 +4614,55 @@ private updateAutoWeapons() {
 
   this.projectiles.push(projectile);
   this.positionProjectile(projectile);
+}
+
+private createEffectAnimations() {
+  if (!this.anims.exists("fx-lightning-hit")) {
+    this.anims.create({
+      key: "fx-lightning-hit",
+      frames: this.anims.generateFrameNumbers("fx-lightning", {
+        frames: [21, 5, 0, 34, 57, 28, 22, 11],
+      }),
+      frameRate: 22,
+      repeat: 0,
+    });
+  }
+
+  if (!this.anims.exists("fx-ice-shatter-burst")) {
+    this.anims.create({
+      key: "fx-ice-shatter-burst",
+      frames: this.anims.generateFrameNumbers("fx-ice-shatter", {
+        frames: [56, 57, 58, 59, 60, 61, 62, 63],
+      }),
+      frameRate: 18,
+      repeat: 0,
+    });
+  }
+}
+
+// Toca um efeito animado no chão (coordenadas do mundo) e se destrói no fim.
+// Devolve false se a textura não existir, para o chamador usar um fallback.
+private playEffect(
+  texture: string,
+  anim: string,
+  worldX: number,
+  worldY: number,
+  options: { scale?: number; originY?: number; yOffset?: number } = {},
+): boolean {
+  if (!this.textures.exists(texture)) return false;
+
+  const pos = this.projectPosition(worldX, worldY);
+
+  const fx = this.add
+    .sprite(pos.x, pos.y - (options.yOffset ?? 0), texture)
+    .setOrigin(0.5, options.originY ?? 0.5)
+    .setScale(options.scale ?? 2)
+    .setDepth(pos.y + 100);
+
+  fx.play(anim);
+  fx.once("animationcomplete", () => fx.destroy());
+
+  return true;
 }
 
 private positionProjectile(projectile: Projectile) {
