@@ -68,8 +68,18 @@ type Enemy = {
   healthBar: Phaser.GameObjects.Graphics;
   shadow?: boolean; // inimigo sombra (aparece depois do portal)
   boss?: boolean;   // chefe do estágio final
+  event?: boolean;  // veio de um evento (horda/elite): não conta para a onda
+  elite?: boolean;  // mini-chefe de evento
+  nextEliteShot?: number;
   status?: EnemyStatus;
   baseSpeed?: number;
+};
+
+// Evento programado do estágio (horda, elite, meteoros...).
+type StageEventDef = {
+  at: number; // ms desde o início do estágio
+  label: string; // nome mostrado no aviso "PRÓXIMO: ..."
+  run: () => void;
 };
 
 // Projétil disparado por um inimigo (cuspidor).
@@ -313,6 +323,25 @@ export class ArenaScene extends Phaser.Scene {
   private survivalMs = 0;      // tempo vivo (não conta pausa nem menu de upgrade)
   private overtimeMs = 0;      // tempo desde que o portal abriu
   private shadowSpawnTimer = 0;
+
+  // Eventos programados do estágio (horda, elite, meteoros)
+  private stageElapsed = 0; // tempo do estágio atual (não conta pausa/menu de upgrade)
+  private nextEventIndex = 0;
+  private stageEventList?: StageEventDef[];
+  private hordeUntil = 0; // 0 = sem horda; senão, instante (stageElapsed) em que termina
+  private hordeSpawnTimer = 0;
+  private hordeAngle = 0;
+  private meteorUntil = 0; // idem, para a chuva de meteoros
+  private meteorTimer = 0;
+  private meteors: {
+    x: number;
+    y: number;
+    age: number;
+    marker: Phaser.GameObjects.Ellipse;
+    fill: Phaser.GameObjects.Ellipse;
+  }[] = [];
+  private readonly meteorRadius = 1.1; // em tiles
+  private readonly meteorWarningMs = 1000; // tempo de aviso antes de cair
   private bossDefeated = false;
   private bossEnemy?: Enemy;
   private nextBossShotTime = 0;
@@ -515,6 +544,7 @@ export class ArenaScene extends Phaser.Scene {
   this.bossEnemy = undefined;
   this.portal = undefined;
   this.arenaTiles = [];
+  this.resetStageEvents(false);
 
   // sinergias
   this.frostLevel = 0;
@@ -1833,6 +1863,8 @@ private onEnemyKilledSynergies(enemy: Enemy) {
       !this.playEffect("fx-ice-shatter", "fx-ice-shatter-burst", enemy.x, enemy.y, {
         scale: 2.6,
         yOffset: 14,
+        frame: [0, 1, 2],
+        duration: 350,
       })
     ) {
       this.createHitEffect(enemy.x, enemy.y, 0x7dd3fc);
@@ -1944,6 +1976,7 @@ private refreshStatusTint(enemy: Enemy) {
 
   if (status?.burning) enemy.sprite.setTint(0xfb923c);
   else if (status?.chilled) enemy.sprite.setTint(0x7dd3fc);
+  else if (enemy.elite) enemy.sprite.setTint(0xfbbf24);
   else enemy.sprite.clearTint();
 }
 
@@ -2687,8 +2720,9 @@ private drawLightning(targets: Enemy[]) {
     this.totalEnemiesDefeated++;
 
     if (enemy.boss) this.onBossDefeated();
+    if (enemy.elite) this.onEliteDefeated(enemy);
 
-    if (!enemy.shadow && !enemy.boss) {
+    if (!enemy.shadow && !enemy.boss && !enemy.event) {
       this.enemiesRemainingInWave -= 1;
     }
 
@@ -2894,6 +2928,8 @@ private drawLightning(targets: Enemy[]) {
     const barY =
       enemy.boss
         ? -100
+        : enemy.elite
+        ? -90
         : enemy.type === "runner"
         ? -56
         : enemy.type === "brute"
@@ -2901,7 +2937,7 @@ private drawLightning(targets: Enemy[]) {
           : enemy.type === "bomber"
             ? -50
             : -52;
-    const barWidth = 30;
+    const barWidth = enemy.elite ? 44 : 30;
     const barHeight = 4;
     const healthRatio =
       Math.max(0, enemy.health) / enemy.maxHealth;
@@ -3703,8 +3739,11 @@ private updateStageHUD() {
   const head = `ESTÁGIO ${this.currentStage}/${this.finalStage}`;
 
   if (this.stagePhase === "normal") {
+    const hint = this.getEventHint();
+
     this.stageText.setText(
-      `${head}   TEMPO ${this.formatTime(Math.ceil(this.stageTimeLeft / 1000))}`,
+      `${head}   TEMPO ${this.formatTime(Math.ceil(this.stageTimeLeft / 1000))}` +
+        (hint ? `\n${hint}` : ""),
     );
   } else if (this.stagePhase === "boss") {
     this.stageText.setText(`${head}   GUARDIÃO DA FENDA`);
@@ -3761,7 +3800,12 @@ private showStageBanner(text: string) {
 private updateStageSystem(delta: number) {
   this.survivalMs += delta;
 
+  this.updateEliteShots();
+
   if (this.stagePhase === "normal") {
+    this.stageElapsed += delta;
+    this.updateStageEvents(delta);
+
     this.stageTimeLeft -= delta;
     if (this.stageTimeLeft <= 0) this.openPortal();
   } else if (this.stagePhase === "portal") {
@@ -3803,6 +3847,7 @@ private openPortal() {
   this.overtimeMs = 0;
   this.shadowSpawnTimer = 0;
   this.enemiesToSpawn = 0; // para de agendar inimigos comuns
+  this.resetStageEvents(true);
 
   const spot = this.findSpawnPoint(4, 6);
   const pos = this.projectPosition(spot.x, spot.y);
@@ -3870,6 +3915,7 @@ private startStage(stage: number) {
   this.overtimeMs = 0;
 
   this.clearAllEnemies();
+  this.resetStageEvents(true);
   this.attractAllGems();
 
   this.worldX = this.arenaSize / 2;
@@ -3963,6 +4009,339 @@ private spawnShadow(minutes: number) {
 
   this.updateEnemyHealthBar(enemy);
   this.enemies.push(enemy);
+}
+
+// ----- Eventos programados do estágio -----
+//
+// A cada ~1:30 acontece algo diferente durante os 10 minutos do estágio.
+// Os tempos são frações de stageDuration, então funcionam também no modo de teste.
+// Tudo é movido por `delta` (e não por delayedCall) para parar junto com
+// a pausa e o menu de melhorias.
+
+private getStageEvents(): StageEventDef[] {
+  if (this.stageEventList) return this.stageEventList;
+
+  const d = this.stageDuration;
+
+  this.stageEventList = [
+    { at: d * 0.15, label: "HORDA", run: () => this.startHorde(15000) },
+    { at: d * 0.3, label: "ELITE", run: () => this.spawnElite(1) },
+    { at: d * 0.45, label: "METEOROS", run: () => this.startMeteors(20000) },
+    { at: d * 0.6, label: "HORDA", run: () => this.startHorde(20000) },
+    {
+      at: d * 0.75,
+      label: "ELITE + HORDA",
+      run: () => {
+        this.showStageBanner("ELITE + HORDA!");
+        this.spawnElite(this.currentStage >= 2 ? 2 : 1, false);
+        this.startHorde(15000, false);
+      },
+    },
+    {
+      at: d * 0.9,
+      label: "ÚLTIMA RESISTÊNCIA",
+      run: () => {
+        this.showStageBanner("ÚLTIMA RESISTÊNCIA!");
+        this.startHorde(25000, false);
+        this.startMeteors(25000, false);
+      },
+    },
+  ];
+
+  return this.stageEventList;
+}
+
+private resetStageEvents(destroyObjects: boolean) {
+  this.stageElapsed = 0;
+  this.nextEventIndex = 0;
+  this.hordeUntil = 0;
+  this.hordeSpawnTimer = 0;
+  this.meteorUntil = 0;
+  this.meteorTimer = 0;
+
+  if (destroyObjects) {
+    for (const m of this.meteors) {
+      m.marker.destroy();
+      m.fill.destroy();
+    }
+  }
+
+  this.meteors = [];
+}
+
+private updateStageEvents(delta: number) {
+  const events = this.getStageEvents();
+
+  while (
+    this.nextEventIndex < events.length &&
+    this.stageElapsed >= events[this.nextEventIndex].at
+  ) {
+    events[this.nextEventIndex++].run();
+  }
+
+  this.updateHorde(delta);
+  this.updateMeteors(delta);
+}
+
+// Texto curto no HUD: evento em andamento ou aviso do próximo (últimos 20 s).
+private getEventHint(): string {
+  if (this.hordeUntil > this.stageElapsed) return "HORDA! SOBREVIVA";
+  if (this.meteorUntil > this.stageElapsed) return "CUIDADO COM OS METEOROS";
+
+  const next = this.getStageEvents()[this.nextEventIndex];
+  if (!next) return "";
+
+  const seconds = Math.ceil((next.at - this.stageElapsed) / 1000);
+  return seconds <= 20 ? `PRÓXIMO: ${next.label} em ${seconds}s` : "";
+}
+
+// --- Horda: muitos inimigos fracos vindo de todos os lados ---
+
+private startHorde(durationMs: number, announce = true) {
+  this.hordeUntil = this.stageElapsed + durationMs;
+  this.hordeSpawnTimer = 0;
+
+  if (announce) this.showStageBanner("HORDA!");
+}
+
+private updateHorde(delta: number) {
+  if (this.hordeUntil <= 0) return;
+
+  if (this.stageElapsed >= this.hordeUntil) {
+    // Fim da horda: as gemas voam até o jogador.
+    this.hordeUntil = 0;
+    this.attractAllGems();
+    return;
+  }
+
+  this.hordeSpawnTimer -= delta;
+  if (this.hordeSpawnTimer > 0) return;
+
+  // Mais rápido a cada estágio.
+  this.hordeSpawnTimer = Math.max(150, 320 - this.currentStage * 50);
+
+  // Limite para não pesar: no máximo 45 inimigos de horda vivos.
+  const alive = this.enemies.filter((e) => e.event && !e.elite).length;
+  if (alive >= 45) return;
+
+  this.spawnHordeEnemy();
+}
+
+private spawnHordeEnemy() {
+  const margin = 0.8;
+  const max = this.arenaSize - margin;
+
+  // Ângulo áureo: espalha os inimigos ao redor do jogador.
+  this.hordeAngle += 2.4;
+  const distance = Phaser.Math.FloatBetween(6, 8.5);
+
+  const x = Phaser.Math.Clamp(
+    this.worldX + Math.cos(this.hordeAngle) * distance,
+    margin,
+    max,
+  );
+  const y = Phaser.Math.Clamp(
+    this.worldY + Math.sin(this.hordeAngle) * distance,
+    margin,
+    max,
+  );
+
+  // Se o clamp jogou o ponto para perto do jogador (parede), pula esta vez.
+  if (Math.hypot(x - this.worldX, y - this.worldY) < 3.5) return;
+  if (this.collidesAt(x, y)) return;
+
+  const type: EnemyType =
+    this.wave >= 2 && Math.random() < 0.3 ? "runner" : "normal";
+
+  const enemy = this.createEnemy(type, x, y);
+  enemy.event = true;
+
+  // Horda é fraca: 70% da vida normal.
+  enemy.maxHealth = Math.max(1, Math.ceil(enemy.maxHealth * 0.7));
+  enemy.health = enemy.maxHealth;
+
+  this.updateEnemyHealthBar(enemy);
+  this.enemies.push(enemy);
+}
+
+// --- Elite: mini-chefe grande que atira e dropa recompensa ---
+
+private spawnElite(count: number, announce = true) {
+  if (announce) this.showStageBanner("UM ELITE SURGIU!");
+
+  for (let i = 0; i < count; i++) {
+    const spot = this.findSpawnPoint(5, 7);
+    const elite = this.createEnemy("brute", spot.x, spot.y);
+
+    elite.event = true;
+    elite.elite = true;
+
+    // Ajuste conforme o dano do jogador (o chefe final tem 60 + 5 * onda).
+    elite.maxHealth = 20 + this.wave * 2 + (this.currentStage - 1) * 10;
+    elite.health = elite.maxHealth;
+    elite.speed = Math.min(elite.speed, 0.9);
+    elite.nextEliteShot = this.time.now + 2500;
+
+    elite.sprite.setScale(1.9);
+    (elite.container.getAt(0) as Phaser.GameObjects.Ellipse).setScale(1.7);
+
+    const label = this.add
+      .text(0, -104, "ELITE", {
+        fontFamily: "monospace",
+        fontSize: "12px",
+        fontStyle: "bold",
+        color: "#fde68a",
+        stroke: "#451a03",
+        strokeThickness: 3,
+      })
+      .setOrigin(0.5);
+
+    elite.container.add(label);
+
+    this.refreshStatusTint(elite);
+    this.updateEnemyHealthBar(elite);
+    this.enemies.push(elite);
+  }
+}
+
+// A cada 3,5 s o elite dispara 2 projéteis na direção do jogador.
+private updateEliteShots() {
+  const now = this.time.now;
+
+  for (const elite of this.enemies) {
+    if (!elite.alive || !elite.elite) continue;
+    if (now < (elite.nextEliteShot ?? 0)) continue;
+
+    elite.nextEliteShot = now + 3500;
+    this.playEnemyAttack(elite);
+
+    for (let i = 0; i < 2; i++) {
+      this.time.delayedCall(i * 250, () => {
+        if (elite.alive && !this.gameOver) this.fireEnemyProjectile(elite);
+      });
+    }
+  }
+}
+
+// Recompensa: chuva de gemas, cura e uma melhoria grátis (o "baú").
+private onEliteDefeated(elite: Enemy) {
+  for (let i = 0; i < 7; i++) this.dropXpGem(elite);
+
+  this.healPlayer(Math.round(this.playerMaxHealth * 0.2));
+  this.showStageBanner("BAÚ DO ELITE: MELHORIA GRÁTIS!");
+
+  this.pendingLevelUps += 1;
+  if (!this.upgradePending) this.showUpgradeSelection();
+}
+
+// --- Chuva de meteoros: círculo de aviso, depois explosão ---
+
+private startMeteors(durationMs: number, announce = true) {
+  this.meteorUntil = this.stageElapsed + durationMs;
+  this.meteorTimer = 0;
+
+  if (announce) this.showStageBanner("CHUVA DE METEOROS!");
+}
+
+private updateMeteors(delta: number) {
+  if (this.meteorUntil > 0) {
+    if (this.stageElapsed >= this.meteorUntil) {
+      this.meteorUntil = 0;
+    } else {
+      this.meteorTimer -= delta;
+
+      if (this.meteorTimer <= 0) {
+        // Mais frequente a cada estágio.
+        this.meteorTimer = Math.max(450, 1100 - this.currentStage * 150);
+        this.spawnMeteor();
+      }
+    }
+  }
+
+  for (const meteor of [...this.meteors]) {
+    meteor.age += delta;
+
+    const t = Math.min(1, meteor.age / this.meteorWarningMs);
+    meteor.fill.setScale(t);
+    meteor.fill.setAlpha(0.15 + 0.35 * t);
+
+    if (meteor.age >= this.meteorWarningMs) this.explodeMeteor(meteor);
+  }
+}
+
+private spawnMeteor() {
+  const margin = 0.8;
+  const max = this.arenaSize - margin;
+
+  let x: number;
+  let y: number;
+
+  if (Math.random() < 0.6) {
+    // Cai perto do jogador: obriga a se mexer.
+    const angle = Phaser.Math.FloatBetween(0, Math.PI * 2);
+    const dist = Phaser.Math.FloatBetween(0, 1.6);
+    x = this.worldX + Math.cos(angle) * dist;
+    y = this.worldY + Math.sin(angle) * dist;
+  } else {
+    x = this.worldX + Phaser.Math.FloatBetween(-5, 5);
+    y = this.worldY + Phaser.Math.FloatBetween(-5, 5);
+  }
+
+  x = Phaser.Math.Clamp(x, margin, max);
+  y = Phaser.Math.Clamp(y, margin, max);
+
+  const pos = this.projectPosition(x, y);
+  const w = this.meteorRadius * this.tileWidth * Math.SQRT2;
+  const h = this.meteorRadius * this.tileHeight * Math.SQRT2;
+
+  const marker = this.add
+    .ellipse(pos.x, pos.y, w, h, 0x000000, 0)
+    .setStrokeStyle(2, 0xef4444, 0.9)
+    .setDepth(pos.y - 1);
+
+  const fill = this.add
+    .ellipse(pos.x, pos.y, w, h, 0xef4444, 0.2)
+    .setDepth(pos.y - 1)
+    .setScale(0);
+
+  this.meteors.push({ x, y, age: 0, marker, fill });
+}
+
+private explodeMeteor(meteor: {
+  x: number;
+  y: number;
+  marker: Phaser.GameObjects.Ellipse;
+  fill: Phaser.GameObjects.Ellipse;
+}) {
+  this.meteors = this.meteors.filter((other) => other !== meteor);
+
+  const pos = this.projectPosition(meteor.x, meteor.y);
+  const w = this.meteorRadius * this.tileWidth * Math.SQRT2;
+  const h = this.meteorRadius * this.tileHeight * Math.SQRT2;
+
+  meteor.marker.destroy();
+  meteor.fill.destroy();
+
+  const boom = this.add
+    .ellipse(pos.x, pos.y, w, h, 0xfb923c, 0.85)
+    .setDepth(pos.y + 1);
+
+  this.tweens.add({
+    targets: boom,
+    scale: 1.4,
+    alpha: 0,
+    duration: 300,
+    onComplete: () => boom.destroy(),
+  });
+
+  this.cameras.main.shake(120, 0.004);
+
+  // Respeita a esquiva (invulnerabilidade) e o escudo, via hurtPlayer.
+  const distance = Math.hypot(this.worldX - meteor.x, this.worldY - meteor.y);
+
+  if (distance <= this.meteorRadius) {
+    this.hurtPlayer(Math.max(1, Math.round(this.contactDamage * 1.2)));
+  }
 }
 
 // ----- Chefe -----
