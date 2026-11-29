@@ -64,6 +64,7 @@ type Enemy = {
   fuseUntil: number;
   container: Phaser.GameObjects.Container;
   sprite: Phaser.GameObjects.Sprite;
+  textureKey: string; // spritesheet usado por este inimigo (pode ser o de sombra/chefe)
   healthBar: Phaser.GameObjects.Graphics;
   shadow?: boolean; // inimigo sombra (aparece depois do portal)
   boss?: boolean;   // chefe do estágio final
@@ -596,6 +597,17 @@ export class ArenaScene extends Phaser.Scene {
     frameHeight: 64,
   });
 
+  // Sombra (inimigos do pós-portal) e Guardião da Fenda (chefe): 68x68, 9 colunas.
+  this.load.spritesheet("enemy-shadow", "assets/enemies/ShadowWraith_full.png", {
+    frameWidth: 68,
+    frameHeight: 68,
+  });
+
+  this.load.spritesheet("enemy-guardian", "assets/enemies/RiftGuardian_full.png", {
+    frameWidth: 68,
+    frameHeight: 68,
+  });
+
   this.load.image("terrain-grass", "assets/terrain/grass_tile.png");
   this.load.image("terrain-dirt", "assets/terrain/dirt_tile.png");
   this.load.image("terrain-sand", "assets/terrain/sand_tile.png");
@@ -687,6 +699,7 @@ export class ArenaScene extends Phaser.Scene {
     this.createRiftDecorations();
     this.createObstacles();
     this.createHeroAnimations();
+    this.createEffectAnimations(); 
     this.createPixelLabEnemyAnimations("enemy-zombie");
     this.createPixelLabEnemyAnimations("enemy-ghoul");
     this.createPixelLabEnemyAnimations("enemy-bloated");
@@ -707,6 +720,23 @@ export class ArenaScene extends Phaser.Scene {
       attackFirst: true,
       attackFrameRate: 15, // 9 quadros em 0,6 s = duração do pavio
       walkFrameRate: 16,
+    });
+
+    // Sombra: o ATAQUE vem antes da caminhada na folha.
+    this.createPixelLabEnemyAnimations("enemy-shadow", {
+      columns: 9,
+      frames: 9,
+      attackFirst: true,
+      attackFrameRate: 18,
+      walkFrameRate: 12,
+    });
+
+    // Guardião: a CAMINHADA vem primeiro (attackFirst padrão = false).
+    this.createPixelLabEnemyAnimations("enemy-guardian", {
+      columns: 9,
+      frames: 9,
+      attackFrameRate: 18,
+      walkFrameRate: 10,
     });
     this.createPlayer();
     this.setupCamera();
@@ -900,6 +930,32 @@ private createPixelLabAnimations(
         end: attackStart + attackFrames - 1,
       }),
       frameRate: attackFrameRate,
+      repeat: 0,
+    });
+  }
+}
+
+private createEffectAnimations() {
+  if (
+    this.textures.exists("fx-lightning") &&
+    !this.anims.exists("fx-lightning-hit")
+  ) {
+    this.anims.create({
+      key: "fx-lightning-hit",
+      frames: this.anims.generateFrameNumbers("fx-lightning", {}),
+      duration: 350, // tempo total em ms
+      repeat: 0,
+    });
+  }
+
+  if (
+    this.textures.exists("fx-ice-shatter") &&
+    !this.anims.exists("fx-ice-shatter-burst")
+  ) {
+    this.anims.create({
+      key: "fx-ice-shatter-burst",
+      frames: this.anims.generateFrameNumbers("fx-ice-shatter", {}),
+      duration: 450,
       repeat: 0,
     });
   }
@@ -1637,6 +1693,8 @@ private thermalShatter(origin: Enemy, baseDamage: number) {
     !this.playEffect("fx-ice-shatter", "fx-ice-shatter-burst", origin.x, origin.y, {
       scale: 2.2,
       yOffset: 14,
+      frame: [0, 1, 2],
+      duration: 350,
     })
   ) {
     this.createHitEffect(origin.x, origin.y, 0x7dd3fc);
@@ -1886,8 +1944,6 @@ private refreshStatusTint(enemy: Enemy) {
 
   if (status?.burning) enemy.sprite.setTint(0xfb923c);
   else if (status?.chilled) enemy.sprite.setTint(0x7dd3fc);
-  else if (enemy.boss) enemy.sprite.setTint(0xff6b6b);
-  else if (enemy.shadow) enemy.sprite.setTint(0x2e1065);
   else enemy.sprite.clearTint();
 }
 
@@ -1939,6 +1995,8 @@ private castLightning() {
       this.playEffect("fx-lightning", "fx-lightning-hit", ex, ey, {
         scale: 2,
         originY: 0.82,
+        frame: [0, 1],
+        duration: 250,
       });
     });
 
@@ -2542,10 +2600,15 @@ private drawLightning(targets: Enemy[]) {
   }
 
 
-  private createEnemy(type: EnemyType, x: number, y: number): Enemy {
+  private createEnemy(
+    type: EnemyType,
+    x: number,
+    y: number,
+    textureOverride?: string,
+  ): Enemy {
     const position = this.projectPosition(x, y);
     const stats = this.getEnemyStats(type);
-    const textureKey = this.getEnemyTexture(type);
+    const textureKey = textureOverride ?? this.getEnemyTexture(type);
 
     const container = this.add.container(position.x, position.y);
 
@@ -2559,6 +2622,8 @@ private drawLightning(targets: Enemy[]) {
       "enemy-bloated": 50 / 60,
       "enemy-spitter": 54 / 64,
       "enemy-bomber": 52 / 64,
+      "enemy-shadow": 56 / 68,
+      "enemy-guardian": 56 / 68,
     };
 
     sprite.setOrigin(0.5, enemyOrigins[textureKey]);
@@ -2587,6 +2652,7 @@ private drawLightning(targets: Enemy[]) {
       fuseUntil: 0,
       container,
       sprite,
+      textureKey,
       healthBar,
     };
 
@@ -2826,7 +2892,9 @@ private drawLightning(targets: Enemy[]) {
     enemy.healthBar.clear();
 
     const barY =
-      enemy.type === "runner"
+      enemy.boss
+        ? -100
+        : enemy.type === "runner"
         ? -56
         : enemy.type === "brute"
           ? -60
@@ -2997,7 +3065,7 @@ private drawLightning(targets: Enemy[]) {
     }
 
     const enemyKey =
-      `${this.getEnemyTexture(enemy.type)}-${isMoving ? "walk" : "idle"}-${enemy.facing}`;
+      `${enemy.textureKey}-${isMoving ? "walk" : "idle"}-${enemy.facing}`;
 
     if (
       this.time.now >= enemy.attackUntil &&
@@ -3878,7 +3946,12 @@ private updateShadows(delta: number) {
 
 private spawnShadow(minutes: number) {
   const spot = this.findSpawnPoint(4, 7);
-  const enemy = this.createEnemy(this.pickEnemyType(), spot.x, spot.y);
+  const enemy = this.createEnemy(
+    this.pickEnemyType(),
+    spot.x,
+    spot.y,
+    "enemy-shadow",
+  );
 
   const hpMult = 1 + minutes * 0.4;
   const speedMult = Math.min(1 + minutes * 0.08, 1.5);
@@ -3887,7 +3960,6 @@ private spawnShadow(minutes: number) {
   enemy.maxHealth = Math.ceil(enemy.maxHealth * hpMult);
   enemy.health = enemy.maxHealth;
   enemy.speed *= speedMult;
-  enemy.sprite.setTint(0x2e1065);
 
   this.updateEnemyHealthBar(enemy);
   this.enemies.push(enemy);
@@ -3897,13 +3969,14 @@ private spawnShadow(minutes: number) {
 
 private spawnBoss() {
   const spot = this.findSpawnPoint(5, 7);
-  const boss = this.createEnemy("brute", spot.x, spot.y);
+  const boss = this.createEnemy("brute", spot.x, spot.y, "enemy-guardian");
 
   boss.boss = true;
   boss.maxHealth = 60 + this.wave * 5; // ajuste conforme o dano do jogador
   boss.health = boss.maxHealth;
   boss.speed = 1.1;
-  boss.sprite.setScale(2.6).setTint(0xff6b6b);
+  boss.sprite.setScale(2); // ajuste o tamanho do chefe aqui
+  (boss.container.getAt(0) as Phaser.GameObjects.Ellipse).setScale(2.2); // sombra no chão
 
   this.updateEnemyHealthBar(boss);
   this.enemies.push(boss);
@@ -4623,20 +4696,54 @@ private playEffect(
   anim: string,
   worldX: number,
   worldY: number,
-  options: { scale?: number; originY?: number; yOffset?: number } = {},
+  options: {
+    scale?: number;
+    originY?: number;
+    yOffset?: number;
+    frame?: number | number[]; // frame fixo (ou lista pra sortear um)
+    duration?: number;         // duração do fade em ms
+  } = {},
 ): boolean {
   if (!this.textures.exists(texture)) return false;
 
   const pos = this.projectPosition(worldX, worldY);
+  const baseScale = options.scale ?? 2;
+
+  // Modo "frame único": sem animação, só fade + leve crescimento.
+  if (options.frame !== undefined) {
+    const frame = Array.isArray(options.frame)
+      ? options.frame[Math.floor(Math.random() * options.frame.length)]
+      : options.frame;
+
+    const fx = this.add
+      .sprite(pos.x, pos.y - (options.yOffset ?? 0), texture, frame)
+      .setOrigin(0.5, options.originY ?? 0.5)
+      .setScale(baseScale * 0.7)
+      .setDepth(pos.y + 100);
+
+    this.tweens.add({
+      targets: fx,
+      scale: baseScale,
+      alpha: 0,
+      duration: options.duration ?? 300,
+      ease: "Quad.easeOut",
+      onComplete: () => fx.destroy(),
+    });
+
+    return true;
+  }
+
+  // Modo animado (comportamento antigo).
+  if (!this.anims.exists(anim)) return false;
 
   const fx = this.add
     .sprite(pos.x, pos.y - (options.yOffset ?? 0), texture)
     .setOrigin(0.5, options.originY ?? 0.5)
-    .setScale(options.scale ?? 2)
+    .setScale(baseScale)
     .setDepth(pos.y + 100);
 
-  fx.play(anim);
   fx.once("animationcomplete", () => fx.destroy());
+  fx.play(anim);
 
   return true;
 }
@@ -4654,7 +4761,7 @@ private positionProjectile(projectile: Projectile) {
     enemy.attackUntil = this.time.now + 500;
 
     enemy.sprite.play(
-      `${this.getEnemyTexture(enemy.type)}-attack-${enemy.facing}`
+      `${enemy.textureKey}-attack-${enemy.facing}`
     );
   }
 
