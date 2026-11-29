@@ -518,7 +518,7 @@ export class MenuScene extends Phaser.Scene {
     const definitions = [
       {
         label: "[ JOGAR ]",
-        y: height * 0.55,
+        y: height * 0.5,
         w: 290,
         h: 60,
         fontSize: "24px",
@@ -527,7 +527,7 @@ export class MenuScene extends Phaser.Scene {
       },
       {
         label: "[ ESTATÍSTICAS ]",
-        y: height * 0.66,
+        y: height * 0.61,
         w: 290,
         h: 48,
         fontSize: "17px",
@@ -536,26 +536,43 @@ export class MenuScene extends Phaser.Scene {
       },
       {
         label: "[ CONQUISTAS ]",
-        y: height * 0.77,
+        y: height * 0.71,
         w: 290,
         h: 48,
         fontSize: "17px",
         primary: false,
         scene: "AchievementsScene",
       },
+      {
+        label: "[ SINERGIAS ]",
+        y: height * 0.81,
+        w: 290,
+        h: 48,
+        fontSize: "17px",
+        primary: false,
+        scene: "GuideScene",
+      },
     ];
 
-      // Telas baixas (celular na horizontal): posições em pixels, com folga fixa
-      // entre os botões, em vez de porcentagem da altura.
-      if (height < 560) {
-        const gap = 22;
-        let y = height * 0.41 + definitions[0].h / 2; // topo do primeiro botão
+    // Telas baixas (celular na horizontal): posições em pixels, com folga fixa
+    // entre os botões, em vez de porcentagem da altura. Os botões secundários
+    // ficam menores para os 4 caberem acima do texto de controles.
+    if (height < 560) {
+      const gap = 10;
 
-        definitions.forEach((definition, i) => {
-          definition.y = y;
-          y += definition.h / 2 + gap + (definitions[i + 1]?.h ?? 0) / 2;
-        });
-      }
+      definitions.forEach((definition) => {
+        if (definition.primary) return;
+        definition.h = 40;
+        definition.fontSize = "15px";
+      });
+
+      let y = height * 0.4 + definitions[0].h / 2; // topo do primeiro botão
+
+      definitions.forEach((definition, i) => {
+        definition.y = y;
+        y += definition.h / 2 + gap + (definitions[i + 1]?.h ?? 0) / 2;
+      });
+    }
 
     definitions.forEach((definition, index) => {
       const glow = this.add.rectangle(

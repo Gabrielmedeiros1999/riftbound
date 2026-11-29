@@ -1,4 +1,3 @@
-
 import { useEffect, useRef } from "react";
 import Phaser from "phaser";
 import { ArenaScene } from "../game/scenes/ArenaScene";
@@ -8,6 +7,7 @@ import { PauseScene } from "../game/scenes/PauseScene";
 import { StatisticsScene } from "../game/scenes/StatisticsScene";
 import { AchievementsScene } from "../game/scenes/AchievementsScene";
 import { SelectionScene } from "../game/scenes/SelectionScene";
+import { GuideScene } from "../game/scenes/GuideScene";
 
 // Calcula o tamanho do jogo conforme o dispositivo e orientação.
 function getGameSize() {
@@ -61,6 +61,7 @@ export function GameCanvas() {
         StatisticsScene,
         AchievementsScene,
         SelectionScene,
+        GuideScene,
       ],
       scale: {
         mode: Phaser.Scale.FIT,
