@@ -19,6 +19,7 @@ export const GUIDE_HOW_IT_WORKS: string[] = [
   "Quando você cumpre os requisitos de uma sinergia, a carta dela aparece com BORDA DOURADA e ganha prioridade na escolha.",
   "Cada sinergia só pode ser escolhida uma vez por partida e vale até o fim dela.",
   "🔥 QUEIMADURA causa dano ao longo do tempo. ❄️ GELO retarda o inimigo. Muitas sinergias reagem a esses dois status.",
+  "Sinergias ainda não descobertas aparecem como ???. Os requisitos ficam visíveis: monte a combinação em uma partida para revelar o nome e o efeito.",
 ];
 
 export const SYNERGY_GUIDE: SynergyGuideEntry[] = [
@@ -137,4 +138,6 @@ export const GUIDE_TIPS: string[] = [
   "AURA DE ESPINHOS entra em 3 sinergias (Gélida, Ígnea e Escudo Espinhoso) e RAIO ENCADEADO em 2 (Condutor e Tempestade Ígnea).",
   "Sinergias de classe só aparecem para a classe indicada. Pense nelas ao escolher o personagem.",
   "Montar o trio gelo + fogo + raio libera Choque Térmico, Condutor e Tempestade Ígnea ao mesmo tempo.",
+  "Elites dropam baús: o brilho mostra a raridade (cinza comum, azul raro, roxo épico). Quanto mais raro, mais melhorias e cura.",
+  "Críticos (amarelos) causam o dobro de dano. Matar vários inimigos de uma vez dá DUPLO, TRIPLO, MASSACRE e sobe o tom dos golpes.",
 ];

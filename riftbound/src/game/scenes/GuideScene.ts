@@ -5,6 +5,7 @@ import {
   SYNERGY_GUIDE,
   type SynergyGuideEntry,
 } from "../utils/synergyGuide";
+import { getDiscoveredSynergies } from "../utils/codex";
 
 const MONO = "monospace";
 const GOLD = "#fbbf24";
@@ -29,6 +30,7 @@ export class GuideScene extends Phaser.Scene {
   };
 
   private compact = false; // celular na horizontal (tela baixa)
+  private discovered = new Set<string>(); // sinergias já descobertas (códice)
   private panelW = 0;
   private viewTop = 0;
   private viewHeight = 0;
@@ -171,20 +173,35 @@ export class GuideScene extends Phaser.Scene {
     );
     this.content.setMask(maskShape.createGeometryMask());
 
+    this.discovered = getDiscoveredSynergies();
+
+    const weaponEntries = SYNERGY_GUIDE.filter((e) => e.group === "weapons");
+    const classEntries = SYNERGY_GUIDE.filter((e) => e.group === "class");
+    const countFound = (list: SynergyGuideEntry[]) =>
+      list.filter((e) => this.discovered.has(e.id)).length;
+
     let y = 4;
+
+    y = this.addProgress(y);
 
     y = this.addSectionTitle("COMO FUNCIONA", y);
     y = this.addInfoPanel(GUIDE_HOW_IT_WORKS, y);
     y += 20;
 
-    y = this.addSectionTitle("SINERGIAS ENTRE ARMAS", y);
-    for (const entry of SYNERGY_GUIDE.filter((e) => e.group === "weapons")) {
+    y = this.addSectionTitle(
+      `SINERGIAS ENTRE ARMAS (${countFound(weaponEntries)}/${weaponEntries.length})`,
+      y,
+    );
+    for (const entry of weaponEntries) {
       y += this.addCard(entry, y) + 10;
     }
     y += 10;
 
-    y = this.addSectionTitle("SINERGIAS DE CLASSE", y);
-    for (const entry of SYNERGY_GUIDE.filter((e) => e.group === "class")) {
+    y = this.addSectionTitle(
+      `SINERGIAS DE CLASSE (${countFound(classEntries)}/${classEntries.length})`,
+      y,
+    );
+    for (const entry of classEntries) {
       y += this.addCard(entry, y) + 10;
     }
     y += 10;
@@ -194,6 +211,38 @@ export class GuideScene extends Phaser.Scene {
 
     this.contentHeight = y + 16;
     this.maxScroll = Math.max(0, this.contentHeight - this.viewHeight);
+  }
+
+  // Barra do códice: quantas sinergias já foram descobertas.
+  private addProgress(y: number): number {
+    const total = SYNERGY_GUIDE.length;
+    const found = SYNERGY_GUIDE.filter((e) => this.discovered.has(e.id)).length;
+
+    const label = this.add.text(
+      0,
+      y,
+      `CÓDICE: ${found}/${total} SINERGIAS DESCOBERTAS`,
+      {
+        fontFamily: MONO,
+        fontSize: this.compact ? "12px" : "13px",
+        fontStyle: "bold",
+        color: found === total ? GOLD : "#e9d5ff",
+      },
+    );
+
+    const barY = y + label.height + 6;
+
+    const track = this.add
+      .rectangle(0, barY, this.panelW, 10, 0x2a1a45)
+      .setOrigin(0, 0);
+
+    const fill = this.add
+      .rectangle(0, barY, this.panelW * (found / total), 10, 0xfbbf24)
+      .setOrigin(0, 0);
+
+    this.content.add([label, track, fill]);
+
+    return barY + 10 + 18;
   }
 
   // Título de seção com uma linha embaixo. Devolve o próximo y livre.
@@ -250,16 +299,19 @@ export class GuideScene extends Phaser.Scene {
 
   // Cartão de uma sinergia. Devolve a altura do cartão.
   private addCard(entry: SynergyGuideEntry, y: number): number {
+    // Sinergia ainda não descoberta: mostra os requisitos, esconde nome e efeito.
+    const known = this.discovered.has(entry.id);
+
     const pad = 12;
     const iconW = this.compact ? 44 : 54;
     const textX = pad + iconW;
     const textW = this.panelW - textX - pad;
 
-    const title = this.add.text(textX, pad, entry.title, {
+    const title = this.add.text(textX, pad, known ? entry.title : "???", {
       fontFamily: MONO,
       fontSize: this.compact ? "14px" : "16px",
       fontStyle: "bold",
-      color: GOLD,
+      color: known ? GOLD : "#9ca3af",
     });
 
     let cy = pad + title.height + 4;
@@ -274,19 +326,26 @@ export class GuideScene extends Phaser.Scene {
 
     cy += requires.height + 6;
 
-    const description = this.add.text(textX, cy, entry.description, {
+    const description = this.add.text(
+      textX,
+      cy,
+      known
+        ? entry.description
+        : "Efeito desconhecido. Monte essa combinação em uma partida para descobrir!",
+      {
       fontFamily: MONO,
       fontSize: this.compact ? "11px" : "12px",
-      color: "#e5e7eb",
+      color: known ? "#e5e7eb" : "#9ca3af",
       lineSpacing: 3,
       wordWrap: { width: textW },
-    });
+    },
+    );
 
     cy += description.height;
 
     const parts: Phaser.GameObjects.GameObject[] = [title, requires, description];
 
-    if (entry.tip) {
+    if (known && entry.tip) {
       cy += 6;
 
       const tip = this.add.text(textX, cy, `DICA: ${entry.tip}`, {
@@ -306,13 +365,15 @@ export class GuideScene extends Phaser.Scene {
     const bg = this.add
       .rectangle(0, 0, this.panelW, h, 0x1a1030)
       .setOrigin(0, 0)
-      .setStrokeStyle(2, 0x6d28d9);
+      .setStrokeStyle(2, known ? 0x6d28d9 : 0x3b2a5c);
 
-    // Faixa dourada: lembra a borda dourada da carta no jogo.
-    const bar = this.add.rectangle(0, 0, 4, h, 0xfbbf24).setOrigin(0, 0);
+    // Faixa dourada: lembra a borda dourada da carta no jogo (cinza se não descoberta).
+    const bar = this.add
+      .rectangle(0, 0, 4, h, known ? 0xfbbf24 : 0x6b7280)
+      .setOrigin(0, 0);
 
     const icon = this.add
-      .text(pad + iconW / 2 - 4, h / 2, entry.icon, {
+      .text(pad + iconW / 2 - 4, h / 2, known ? entry.icon : "❓", {
         fontFamily: MONO,
         fontSize: this.compact ? "24px" : "30px",
       })

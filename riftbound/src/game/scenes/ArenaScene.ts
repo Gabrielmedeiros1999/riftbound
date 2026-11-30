@@ -6,6 +6,8 @@ import { unlockAchievement } from "../utils/achievements";
 import { getCharacterClass } from "../utils/characterClasses";
 import { CLASS_ABILITIES } from "../utils/abilities";
 import { MobileControls, isMobileDevice } from "../utils/mobileControls";
+import { discoverSynergy, getDiscoveredSynergies } from "../utils/codex";
+import { SYNERGY_GUIDE } from "../utils/synergyGuide";
 
 type DamageSource = "melee" | "arrow" | "fire" | "ice" | "lightning" | "aura" | "synergy";
 
@@ -73,6 +75,33 @@ type Enemy = {
   nextEliteShot?: number;
   status?: EnemyStatus;
   baseSpeed?: number;
+};
+
+// Baús dropados por elites: a raridade define a recompensa.
+type ChestRarity = "common" | "rare" | "epic";
+
+type ChestRarityDef = {
+  label: string;
+  color: number;
+  css: string;
+  upgrades: number; // melhorias grátis
+  healPct: number; // fração da vida máxima
+  gems: number;
+};
+
+const CHEST_RARITIES: Record<ChestRarity, ChestRarityDef> = {
+  common: { label: "COMUM", color: 0x94a3b8, css: "#cbd5e1", upgrades: 1, healPct: 0.2, gems: 7 },
+  rare: { label: "RARO", color: 0x38bdf8, css: "#7dd3fc", upgrades: 2, healPct: 0.35, gems: 12 },
+  epic: { label: "ÉPICO", color: 0xc084fc, css: "#e9d5ff", upgrades: 3, healPct: 1, gems: 20 },
+};
+
+type Chest = {
+  x: number;
+  y: number;
+  rarity: ChestRarity;
+  container: Phaser.GameObjects.Container;
+  opening: boolean;
+  openTimer: number;
 };
 
 // Evento programado do estágio (horda, elite, meteoros...).
@@ -342,6 +371,18 @@ export class ArenaScene extends Phaser.Scene {
   }[] = [];
   private readonly meteorRadius = 1.1; // em tiles
   private readonly meteorWarningMs = 1000; // tempo de aviso antes de cair
+
+  // Baús de elite
+  private chests: Chest[] = [];
+  private chestsSinceEpic = 0; // "proteção de azar": aumenta a chance de épico
+
+  // Feedback de impacto
+  private readonly critChance = 0.1; // 10% de chance de crítico
+  private readonly critMultiplier = 2;
+  private multiKillCount = 0;
+  private multiKillUntil = 0;
+  private slowMoLeft = 0; // ms reais restantes de câmera lenta
+  private slowMoScale = 1;
   private bossDefeated = false;
   private bossEnemy?: Enemy;
   private nextBossShotTime = 0;
@@ -545,6 +586,13 @@ export class ArenaScene extends Phaser.Scene {
   this.portal = undefined;
   this.arenaTiles = [];
   this.resetStageEvents(false);
+  this.chests = [];
+  this.chestsSinceEpic = 0;
+  this.multiKillCount = 0;
+  this.multiKillUntil = 0;
+  this.slowMoLeft = 0;
+  this.slowMoScale = 1;
+  if (this.tweens) this.tweens.timeScale = 1;
 
   // sinergias
   this.frostLevel = 0;
@@ -1083,10 +1131,14 @@ private playHitSfx(volume = 0.6) {
   if (now < this.nextHitSfxTime) return;
 
   this.nextHitSfxTime = now + this.hitSfxCooldown;
-  this.playSfx("hit", volume);
+
+  // Quanto maior o combo, mais agudo o som (até +60%).
+  const rate = 1 + Math.min(this.comboCount, 40) * 0.015;
+  this.playSfx("hit", volume, rate);
 } 
 
-private playSfx(key: string, volume = 0.5) {
+// `rate` muda o tom do som (1 = normal, 2 = uma oitava acima).
+private playSfx(key: string, volume = 0.5, rate = 1) {
   if (!this.cache.audio.exists(key)) {
     return;
   }
@@ -1095,6 +1147,7 @@ private playSfx(key: string, volume = 0.5) {
 
   this.sound.play(key, {
     volume: volume * globalVolume,
+    rate,
   });
 }
 
@@ -1686,7 +1739,7 @@ private getSynergyUpgrades(): UpgradeOption[] {
       description: def.description,
       apply: () => {
         this.synergies.add(def.id);
-        this.showStageBanner(`SINERGIA: ${def.title}`);
+        this.revealSynergy(def);
       },
     }));
 }
@@ -1863,7 +1916,7 @@ private onEnemyKilledSynergies(enemy: Enemy) {
       !this.playEffect("fx-ice-shatter", "fx-ice-shatter-burst", enemy.x, enemy.y, {
         scale: 2.6,
         yOffset: 14,
-        frame: [0, 1, 2],
+        frame: [0, 1, 2], // um frame só (igual ao Choque Térmico), em vez da folha toda
         duration: 350,
       })
     ) {
@@ -2731,8 +2784,11 @@ private drawLightning(targets: Enemy[]) {
       this.attractAllGems();
     }
 
-    this.playKillFeedback(enemy.type);
+    this.playKillFeedback(enemy.type, !!(enemy.elite || enemy.boss));
+    this.registerMultiKill();
     this.registerComboKill();
+
+    if (enemy.elite || enemy.boss) this.startSlowMo(enemy.boss ? 900 : 600);
     this.updateHUD();
 
     this.time.delayedCall(800, () => {
@@ -2770,13 +2826,20 @@ private drawLightning(targets: Enemy[]) {
     this.nextHitStopTime = now + duration + this.hitStopCooldown;
   }
 
-  private playKillFeedback(type: EnemyType) {
+  private playKillFeedback(type: EnemyType, big = false) {
     const isBrute = type === "brute";
 
-    this.hitStop(isBrute ? 80 : 50);
+    this.hitStop(big ? 140 : isBrute ? 80 : 50);
 
     // Tremor leve; se já houver um em andamento, o Phaser ignora este.
-    this.cameras.main.shake(isBrute ? 140 : 80, isBrute ? 0.005 : 0.0025);
+    this.cameras.main.shake(
+      big ? 260 : isBrute ? 140 : 80,
+      big ? 0.009 : isBrute ? 0.005 : 0.0025,
+    );
+
+    // "Pop" de morte: o tom sobe junto com o combo (grave para brutos).
+    const rate = isBrute ? 0.8 : 1.1 + Math.min(this.comboCount, 30) * 0.02;
+    this.playSfx("hit", 0.4, rate);
   }
 
   // ---------------------------------------------------------------------
@@ -3343,10 +3406,25 @@ private hitEnemy(
     amount = this.resolveSynergies(enemy, amount, source);
   }
 
+  // Crítico: dano dobrado, número maior e amarelo, faíscas e hit-stop extra.
+  let isCritical = false;
+
+  if (source !== "synergy" && Math.random() < this.critChance) {
+    amount = Math.ceil(amount * this.critMultiplier);
+    isCritical = true;
+  }
+
   enemy.health -= amount;
   this.playHitSfx(0.6);
 
-  this.showDamageNumber(enemy.container.x, enemy.container.y, amount);
+  this.showDamageNumber(
+    enemy.container.x,
+    enemy.container.y,
+    amount,
+    isCritical,
+  );
+
+  if (isCritical) this.onCriticalHit(enemy);
 
   this.createHitEffect(
     enemy.x,
@@ -3801,6 +3879,7 @@ private updateStageSystem(delta: number) {
   this.survivalMs += delta;
 
   this.updateEliteShots();
+  this.updateChests(delta);
 
   if (this.stagePhase === "normal") {
     this.stageElapsed += delta;
@@ -3916,6 +3995,7 @@ private startStage(stage: number) {
 
   this.clearAllEnemies();
   this.resetStageEvents(true);
+  this.clearChests();
   this.attractAllGems();
 
   this.worldX = this.arenaSize / 2;
@@ -4223,15 +4303,9 @@ private updateEliteShots() {
   }
 }
 
-// Recompensa: chuva de gemas, cura e uma melhoria grátis (o "baú").
+// O elite dropa um baú; a raridade (e a recompensa) é sorteada na hora.
 private onEliteDefeated(elite: Enemy) {
-  for (let i = 0; i < 7; i++) this.dropXpGem(elite);
-
-  this.healPlayer(Math.round(this.playerMaxHealth * 0.2));
-  this.showStageBanner("BAÚ DO ELITE: MELHORIA GRÁTIS!");
-
-  this.pendingLevelUps += 1;
-  if (!this.upgradePending) this.showUpgradeSelection();
+  this.spawnChest(elite.x, elite.y);
 }
 
 // --- Chuva de meteoros: círculo de aviso, depois explosão ---
@@ -4342,6 +4416,444 @@ private explodeMeteor(meteor: {
   if (distance <= this.meteorRadius) {
     this.hurtPlayer(Math.max(1, Math.round(this.contactDamage * 1.2)));
   }
+}
+
+// ----- Feedback de impacto -----
+
+// Câmera lenta curta (kill de elite/chefe, sinergia, baú épico).
+private startSlowMo(realMs: number, scale = 0.35) {
+  this.slowMoLeft = Math.max(this.slowMoLeft, realMs);
+  this.slowMoScale = scale;
+  this.tweens.timeScale = scale;
+}
+
+// Várias mortes em menos de 0,4 s seguidas: "DUPLO!", "TRIPLO!"...
+private registerMultiKill() {
+  const now = this.time.now;
+
+  this.multiKillCount =
+    now < this.multiKillUntil ? this.multiKillCount + 1 : 1;
+  this.multiKillUntil = now + 400;
+
+  const labels: Record<number, string> = {
+    2: "DUPLO!",
+    3: "TRIPLO!",
+    5: "PENTA!",
+    8: "MASSACRE!",
+    12: "EXTERMÍNIO!",
+  };
+
+  const label = labels[this.multiKillCount];
+  if (!label) return;
+
+  const color =
+    this.multiKillCount >= 8
+      ? "#f87171"
+      : this.multiKillCount >= 5
+        ? "#fb923c"
+        : "#fbbf24";
+
+  const text = this.add
+    .text(this.scale.width / 2, 205, label, {
+      fontFamily: "monospace",
+      fontSize: this.multiKillCount >= 5 ? "30px" : "24px",
+      fontStyle: "bold",
+      color,
+      stroke: "#1f102e",
+      strokeThickness: 6,
+    })
+    .setOrigin(0.5)
+    .setScrollFactor(0)
+    .setDepth(10002)
+    .setScale(0.5);
+
+  this.tweens.add({
+    targets: text,
+    scale: 1.1,
+    duration: 160,
+    ease: "Back.easeOut",
+    onComplete: () => {
+      this.tweens.add({
+        targets: text,
+        alpha: 0,
+        y: text.y - 18,
+        delay: 350,
+        duration: 350,
+        onComplete: () => text.destroy(),
+      });
+    },
+  });
+}
+
+// Faíscas amarelas, tom mais agudo e uma pausa extra no acerto crítico.
+private onCriticalHit(enemy: Enemy) {
+  this.playSfx("hit", 0.6, 1.5);
+  this.hitStop(60);
+
+  const x = enemy.container.x;
+  const y = enemy.container.y - 24;
+
+  for (let i = 0; i < 8; i++) {
+    const angle = (Math.PI * 2 * i) / 8;
+
+    const spark = this.add
+      .rectangle(x, y, 9, 2, 0xfde68a)
+      .setRotation(angle)
+      .setDepth(10000);
+
+    this.tweens.add({
+      targets: spark,
+      x: x + Math.cos(angle) * 30,
+      y: y + Math.sin(angle) * 30,
+      alpha: 0,
+      scaleX: 0.3,
+      duration: 260,
+      ease: "Cubic.easeOut",
+      onComplete: () => spark.destroy(),
+    });
+  }
+}
+
+// Texto grande (e uma linha menor opcional) no alto da tela.
+private showRewardBanner(title: string, css: string, subtitle?: string) {
+  const cx = this.scale.width / 2;
+  const cy = this.scale.height * 0.3;
+
+  const parts: Phaser.GameObjects.Text[] = [];
+
+  const main = this.add
+    .text(cx, cy, title, {
+      fontFamily: "monospace",
+      fontSize: "30px",
+      fontStyle: "bold",
+      color: css,
+      stroke: "#1f102e",
+      strokeThickness: 6,
+    })
+    .setOrigin(0.5)
+    .setScrollFactor(0)
+    .setDepth(10004)
+    .setScale(0.6);
+
+  parts.push(main);
+
+  if (subtitle) {
+    parts.push(
+      this.add
+        .text(cx, cy + 34, subtitle, {
+          fontFamily: "monospace",
+          fontSize: "15px",
+          fontStyle: "bold",
+          color: "#f5f3ff",
+          stroke: "#1f102e",
+          strokeThickness: 4,
+        })
+        .setOrigin(0.5)
+        .setScrollFactor(0)
+        .setDepth(10004),
+    );
+  }
+
+  this.tweens.add({
+    targets: main,
+    scale: 1.1,
+    duration: 220,
+    ease: "Back.easeOut",
+  });
+
+  this.tweens.add({
+    targets: parts,
+    alpha: 0,
+    delay: 1800,
+    duration: 600,
+    onComplete: () => parts.forEach((t) => t.destroy()),
+  });
+}
+
+// ----- Baús de elite -----
+
+// 8% de chance base de épico (+3% por estágio). A cada baú sem épico a chance
+// sobe 6%, então o épico sempre acaba aparecendo.
+private rollChestRarity(): ChestRarity {
+  const epicChance = Math.min(
+    0.6,
+    0.08 + this.chestsSinceEpic * 0.06 + (this.currentStage - 1) * 0.03,
+  );
+
+  const roll = Math.random();
+
+  const rarity: ChestRarity =
+    roll < epicChance ? "epic" : roll < epicChance + 0.32 ? "rare" : "common";
+
+  this.chestsSinceEpic = rarity === "epic" ? 0 : this.chestsSinceEpic + 1;
+
+  return rarity;
+}
+
+private spawnChest(x: number, y: number) {
+  const rarity = this.rollChestRarity();
+  const cfg = CHEST_RARITIES[rarity];
+  const rank = rarity === "epic" ? 2 : rarity === "rare" ? 1 : 0;
+
+  const cx = Phaser.Math.Clamp(x, 0.5, this.arenaSize - 0.5);
+  const cy = Phaser.Math.Clamp(y, 0.5, this.arenaSize - 0.5);
+  const pos = this.projectPosition(cx, cy);
+
+  const container = this.add.container(pos.x, pos.y).setDepth(pos.y);
+
+  const glow = this.add.ellipse(0, 2, 50, 22, cfg.color, 0.35);
+
+  // Feixe de luz: dá para ver o baú de longe, na cor da raridade.
+  const beam = this.add
+    .rectangle(0, -6, 10, 130, cfg.color, 0.22)
+    .setOrigin(0.5, 1)
+    .setBlendMode(Phaser.BlendModes.ADD);
+
+  const art = this.add.container(0, 0);
+  const body = this.add.rectangle(0, -9, 28, 16, 0x6b3f1d).setStrokeStyle(2, 0x2a1608);
+  const lid = this.add.rectangle(0, -20, 28, 8, 0x8a5a2b).setStrokeStyle(2, cfg.color);
+  const lock = this.add.rectangle(0, -14, 6, 7, 0xfbbf24).setStrokeStyle(1, 0x78350f);
+  art.add([body, lid, lock]);
+
+  const label = this.add
+    .text(0, -42, `BAÚ ${cfg.label}`, {
+      fontFamily: "monospace",
+      fontSize: "11px",
+      fontStyle: "bold",
+      color: cfg.css,
+      stroke: "#1f102e",
+      strokeThickness: 3,
+    })
+    .setOrigin(0.5);
+
+  container.add([glow, beam, art, label]);
+  container.setScale(0);
+
+  this.tweens.add({ targets: container, scale: 1, duration: 350, ease: "Back.easeOut" });
+  this.tweens.add({ targets: art, y: -5, duration: 800, yoyo: true, repeat: -1, ease: "Sine.easeInOut" });
+  this.tweens.add({ targets: beam, alpha: 0.4, duration: 600, yoyo: true, repeat: -1 });
+
+  this.chests.push({ x: cx, y: cy, rarity, container, opening: false, openTimer: 0 });
+
+  // Som mais agudo e aviso mais chamativo conforme a raridade.
+  this.playSfx("level-up", 0.5, 0.8 + rank * 0.2);
+  this.showRewardBanner(`BAÚ ${cfg.label} DROPOU!`, cfg.css, "Pegue o baú!");
+
+  if (rank === 2) {
+    const { r, g, b } = Phaser.Display.Color.IntegerToRGB(cfg.color);
+    this.cameras.main.flash(250, r, g, b, false);
+  }
+}
+
+// Chegar perto abre o baú: ele treme por 0,6 s e então explode em luz.
+private updateChests(delta: number) {
+  for (const chest of [...this.chests]) {
+    if (chest.opening) {
+      chest.openTimer += delta;
+      chest.container.setScale(1 + Math.sin(chest.openTimer * 0.06) * 0.12);
+
+      if (chest.openTimer >= 600) this.openChest(chest);
+      continue;
+    }
+
+    if (Math.hypot(this.worldX - chest.x, this.worldY - chest.y) < 0.9) {
+      chest.opening = true;
+      chest.openTimer = 0;
+    }
+  }
+}
+
+private openChest(chest: Chest) {
+  this.chests = this.chests.filter((other) => other !== chest);
+
+  const cfg = CHEST_RARITIES[chest.rarity];
+  const rank = chest.rarity === "epic" ? 2 : chest.rarity === "rare" ? 1 : 0;
+
+  const px = chest.container.x;
+  const py = chest.container.y - 16;
+
+  chest.container.destroy();
+
+  // Explosão de luz na cor da raridade (maior quanto mais raro).
+  const ring = this.add
+    .circle(px, py, 10, cfg.color, 0.2)
+    .setStrokeStyle(4, cfg.color, 1)
+    .setDepth(10000);
+
+  this.tweens.add({
+    targets: ring,
+    radius: 70 + rank * 35,
+    alpha: 0,
+    duration: 500,
+    ease: "Cubic.easeOut",
+    onComplete: () => ring.destroy(),
+  });
+
+  for (let i = 0; i < 10 + rank * 8; i++) {
+    const angle = Phaser.Math.FloatBetween(0, Math.PI * 2);
+    const dist = Phaser.Math.Between(40, 110 + rank * 30);
+
+    const particle = this.add
+      .circle(px, py, Phaser.Math.Between(2, 4), i % 3 === 0 ? 0xffffff : cfg.color)
+      .setDepth(10000);
+
+    this.tweens.add({
+      targets: particle,
+      x: px + Math.cos(angle) * dist,
+      y: py + Math.sin(angle) * dist,
+      alpha: 0,
+      scale: 0.2,
+      duration: Phaser.Math.Between(400, 750),
+      ease: "Cubic.easeOut",
+      onComplete: () => particle.destroy(),
+    });
+  }
+
+  const { r, g, b } = Phaser.Display.Color.IntegerToRGB(cfg.color);
+  this.cameras.main.flash(200 + rank * 150, r, g, b, false);
+  if (rank > 0) this.cameras.main.shake(150 + rank * 100, 0.003 + rank * 0.003);
+  if (rank === 2) this.startSlowMo(500);
+
+  this.playSfx("level-up", 0.75, 0.9 + rank * 0.2);
+
+  // Recompensas.
+  for (let i = 0; i < cfg.gems; i++) {
+    this.dropXpGem({ type: "brute", x: chest.x, y: chest.y } as Enemy);
+  }
+
+  this.healPlayer(Math.round(this.playerMaxHealth * cfg.healPct));
+  if (rank === 2) this.attractAllGems(); // épico: todas as gemas voam até você
+
+  const plural = cfg.upgrades > 1 ? "MELHORIAS" : "MELHORIA";
+
+  this.showRewardBanner(
+    `BAÚ ${cfg.label}!`,
+    cfg.css,
+    `+${cfg.upgrades} ${plural}  |  CURA ${Math.round(cfg.healPct * 100)}%`,
+  );
+
+  // As melhorias abrem logo depois da explosão de luz.
+  this.pendingLevelUps += cfg.upgrades;
+
+  this.time.delayedCall(700, () => {
+    if (this.gameOver || this.upgradePending || this.pendingLevelUps <= 0) return;
+    this.showUpgradeSelection();
+  });
+}
+
+private clearChests() {
+  for (const chest of this.chests) chest.container.destroy();
+  this.chests = [];
+}
+
+// ----- Códice: revelação de sinergia -----
+
+private revealSynergy(def: { id: string; title: string; description: string }) {
+  const isNew = discoverSynergy(def.id);
+  const found = getDiscoveredSynergies().size;
+  const total = SYNERGY_GUIDE.length;
+  const icon = SYNERGY_GUIDE.find((e) => e.id === def.id)?.icon ?? "✨";
+
+  this.cameras.main.flash(350, 251, 191, 36, false);
+  this.cameras.main.shake(260, 0.006);
+  this.playSfx("level-up", 0.8, 1.3);
+  this.startSlowMo(500);
+
+  const w = Math.min(this.scale.width - 32, 520);
+  const h = 132;
+  const cx = this.scale.width / 2;
+  const cy = this.scale.height * 0.26;
+
+  const panel = this.add
+    .container(cx, cy)
+    .setScrollFactor(0)
+    .setDepth(10005)
+    .setScale(0.5)
+    .setAlpha(0);
+
+  const bg = this.add
+    .rectangle(0, 0, w, h, 0x140c24, 0.95)
+    .setStrokeStyle(3, 0xfbbf24);
+
+  const header = this.add
+    .text(0, -h / 2 + 16, isNew ? "SINERGIA DESCOBERTA!" : "SINERGIA ATIVADA", {
+      fontFamily: "monospace",
+      fontSize: "12px",
+      fontStyle: "bold",
+      color: isNew ? "#fde68a" : "#c4b5fd",
+      letterSpacing: 2,
+    })
+    .setOrigin(0.5);
+
+  const iconText = this.add
+    .text(-w / 2 + 44, 4, icon, { fontFamily: "monospace", fontSize: "44px" })
+    .setOrigin(0.5);
+
+  const title = this.add
+    .text(-w / 2 + 86, -22, def.title, {
+      fontFamily: "monospace",
+      fontSize: "20px",
+      fontStyle: "bold",
+      color: "#fbbf24",
+    })
+    .setOrigin(0, 0.5);
+
+  const desc = this.add
+    .text(-w / 2 + 86, -4, def.description, {
+      fontFamily: "monospace",
+      fontSize: "12px",
+      color: "#e5e7eb",
+      lineSpacing: 3,
+      wordWrap: { width: w - 110 },
+    })
+    .setOrigin(0, 0);
+
+  panel.add([bg, header, iconText, title, desc]);
+
+  if (isNew) {
+    panel.add(
+      this.add
+        .text(0, h / 2 - 14, `NOVA NO CÓDICE: ${found}/${total}`, {
+          fontFamily: "monospace",
+          fontSize: "11px",
+          fontStyle: "bold",
+          color: "#a78bfa",
+        })
+        .setOrigin(0.5),
+    );
+  }
+
+  // Anel de luz dourado expandindo atrás do painel.
+  const ring = this.add
+    .circle(cx, cy, 20, 0xfbbf24, 0)
+    .setStrokeStyle(4, 0xfde68a, 1)
+    .setScrollFactor(0)
+    .setDepth(10004);
+
+  this.tweens.add({
+    targets: ring,
+    radius: Math.max(w / 2, 220),
+    alpha: 0,
+    duration: 600,
+    ease: "Cubic.easeOut",
+    onComplete: () => ring.destroy(),
+  });
+
+  this.tweens.add({
+    targets: panel,
+    scale: 1,
+    alpha: 1,
+    duration: 300,
+    ease: "Back.easeOut",
+  });
+
+  this.tweens.add({
+    targets: panel,
+    alpha: 0,
+    delay: 3200,
+    duration: 500,
+    onComplete: () => panel.destroy(),
+  });
 }
 
 // ----- Chefe -----
@@ -5301,10 +5813,24 @@ private createAbilityParticles(
     }
 
 
-  update(_time: number, delta: number) {
+  update(_time: number, rawDelta: number) {
 
     if (this.gameOver) {
       return;
+    }
+
+    // Câmera lenta: o relógio de verdade conta normal, a simulação anda devagar.
+    let delta = rawDelta;
+
+    if (this.slowMoLeft > 0) {
+      this.slowMoLeft -= rawDelta;
+
+      if (this.slowMoLeft <= 0) {
+        this.slowMoLeft = 0;
+        this.tweens.timeScale = 1;
+      } else {
+        delta = rawDelta * this.slowMoScale;
+      }
     }
 
     // Esconde os controles na tela de melhorias, senão os toques atravessam o overlay.
