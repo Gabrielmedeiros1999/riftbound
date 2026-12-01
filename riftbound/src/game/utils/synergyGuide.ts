@@ -139,5 +139,6 @@ export const GUIDE_TIPS: string[] = [
   "Sinergias de classe só aparecem para a classe indicada. Pense nelas ao escolher o personagem.",
   "Montar o trio gelo + fogo + raio libera Choque Térmico, Condutor e Tempestade Ígnea ao mesmo tempo.",
   "Elites dropam baús: o brilho mostra a raridade (cinza comum, azul raro, roxo épico). Quanto mais raro, mais melhorias e cura.",
+  "Esquive (Espaço) no instante em que um ataque ou meteoro te alcança: ESQUIVA PERFEITA! Zera a recarga da esquiva e dá FOCO (+30% de dano por 3 s).",
   "Críticos (amarelos) causam o dobro de dano. Matar vários inimigos de uma vez dá DUPLO, TRIPLO, MASSACRE e sobe o tom dos golpes.",
 ];

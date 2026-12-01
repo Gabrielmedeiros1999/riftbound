@@ -121,6 +121,7 @@ type EnemyProjectile = {
   speed: number;
   damage: number;
   expiresAt: number;
+  dodged?: boolean; // já contou como esquiva perfeita
 };
 
 type XpGem = {
@@ -383,6 +384,12 @@ export class ArenaScene extends Phaser.Scene {
   private multiKillUntil = 0;
   private slowMoLeft = 0; // ms reais restantes de câmera lenta
   private slowMoScale = 1;
+
+  // Esquiva perfeita
+  private perfectDodges = 0; // total na partida (útil para estatísticas/conquistas)
+  private focusUntil = 0; // FOCO: +30% de dano até este instante
+  private nextPerfectDodgeFeedback = 0;
+  private focusRing?: Phaser.GameObjects.Ellipse;
   private bossDefeated = false;
   private bossEnemy?: Enemy;
   private nextBossShotTime = 0;
@@ -412,6 +419,7 @@ export class ArenaScene extends Phaser.Scene {
   private dodgeUntil = 0;
   private invulnerableUntil = 0;
   private nextDodgeTime = 0;
+  private dodgeInvulnerableUntil = 0; // invulnerabilidade da esquiva (Espaço), separada do dash
 
   private readonly dodgeDuration = 180;
   private readonly invulnerabilityDuration = 300;
@@ -558,6 +566,11 @@ export class ArenaScene extends Phaser.Scene {
   this.dodgeUntil = 0;
   this.invulnerableUntil = 0;
   this.nextDodgeTime = 0;
+  this.dodgeInvulnerableUntil = 0;
+  this.perfectDodges = 0;
+  this.focusUntil = 0;
+  this.nextPerfectDodgeFeedback = 0;
+  this.focusRing = undefined;
   this.dodgeDirX = 1;
   this.dodgeDirY = 0;
 
@@ -3280,6 +3293,15 @@ private drawLightning(targets: Enemy[]) {
       ) {
         this.hurtPlayer(projectile.damage);
         remove = true;
+      } else if (
+        !remove &&
+        !projectile.dodged &&
+        this.time.now < this.dodgeInvulnerableUntil &&
+        Math.hypot(this.worldX - projectile.x, this.worldY - projectile.y) < 0.6
+      ) {
+        // O projétil atravessa você durante a esquiva: esquiva perfeita.
+        projectile.dodged = true;
+        this.onPerfectDodge();
       }
 
       if (remove) {
@@ -3405,6 +3427,9 @@ private hitEnemy(
   if (source !== "synergy") {
     amount = this.resolveSynergies(enemy, amount, source);
   }
+
+  // FOCO (esquiva perfeita): +30% de dano por 3 s.
+  if (this.time.now < this.focusUntil) amount = Math.ceil(amount * 1.3);
 
   // Crítico: dano dobrado, número maior e amarelo, faíscas e hit-stop extra.
   let isCritical = false;
@@ -3880,6 +3905,7 @@ private updateStageSystem(delta: number) {
 
   this.updateEliteShots();
   this.updateChests(delta);
+  this.updateFocusRing();
 
   if (this.stagePhase === "normal") {
     this.stageElapsed += delta;
@@ -4568,6 +4594,110 @@ private showRewardBanner(title: string, css: string, subtitle?: string) {
     duration: 600,
     onComplete: () => parts.forEach((t) => t.destroy()),
   });
+}
+
+// ----- Esquiva perfeita -----
+//
+// Se um ataque (contato, projétil, meteoro, explosão) te alcançaria durante a
+// invulnerabilidade da esquiva (Espaço), conta como esquiva perfeita:
+// câmera lenta, recarga da esquiva zerada e FOCO (+30% de dano por 3 s).
+// O dash do assassino e o escudo NÃO contam: só a esquiva.
+
+private checkContactPerfectDodge() {
+  const now = this.time.now;
+
+  if (now >= this.dodgeInvulnerableUntil) return;
+
+  for (const enemy of this.enemies) {
+    if (!enemy.alive || this.getContactDamage(enemy.type) <= 0) continue;
+    if (now < enemy.nextDamageTime) continue;
+    if (Math.hypot(this.worldX - enemy.x, this.worldY - enemy.y) > 0.9) continue;
+
+    enemy.nextDamageTime = now + this.damageCooldown; // este golpe já foi "gasto"
+    this.onPerfectDodge();
+    return;
+  }
+}
+
+private onPerfectDodge() {
+  const now = this.time.now;
+
+  if (now >= this.dodgeInvulnerableUntil) return;
+  if (now < this.nextPerfectDodgeFeedback) return; // vários golpes no mesmo instante
+
+  this.nextPerfectDodgeFeedback = now + 400;
+  this.perfectDodges += 1;
+
+  // Recompensa: esquiva pronta de novo, FOCO e câmera lenta.
+  this.nextDodgeTime = now;
+  this.focusUntil = now + 3000;
+  this.startSlowMo(450, 0.3);
+
+  this.cameras.main.flash(180, 125, 211, 252, false);
+  this.playSfx("dodge", 0.6, 1.6);
+
+  const x = this.player.x;
+  const y = this.player.y;
+
+  const text = this.add
+    .text(x, y - 90, "ESQUIVA PERFEITA!", {
+      fontFamily: "monospace",
+      fontSize: "18px",
+      fontStyle: "bold",
+      color: "#7dd3fc",
+      stroke: "#0c1a2e",
+      strokeThickness: 5,
+    })
+    .setOrigin(0.5)
+    .setDepth(10001);
+
+  this.tweens.add({
+    targets: text,
+    y: y - 118,
+    alpha: 0,
+    delay: 250,
+    duration: 700,
+    onComplete: () => text.destroy(),
+  });
+
+  const ring = this.add
+    .circle(x, y - 30, 12, 0x7dd3fc, 0.15)
+    .setStrokeStyle(3, 0x7dd3fc, 1)
+    .setDepth(10000);
+
+  this.tweens.add({
+    targets: ring,
+    radius: 70,
+    alpha: 0,
+    duration: 420,
+    ease: "Cubic.easeOut",
+    onComplete: () => ring.destroy(),
+  });
+
+  // Anel azul nos pés enquanto o FOCO durar (veja updateFocusRing).
+  if (!this.focusRing) {
+    this.focusRing = this.add
+      .ellipse(x, y, 58, 26, 0x38bdf8, 0.2)
+      .setStrokeStyle(2, 0x7dd3fc, 0.9);
+  }
+}
+
+private updateFocusRing() {
+  if (!this.focusRing) return;
+
+  const remaining = this.focusUntil - this.time.now;
+
+  if (remaining <= 0) {
+    this.focusRing.destroy();
+    this.focusRing = undefined;
+    return;
+  }
+
+  this.focusRing
+    .setPosition(this.player.x, this.player.y)
+    .setDepth(this.player.depth - 1)
+    // Pisca no último segundo para avisar que o FOCO vai acabar.
+    .setAlpha(remaining < 1000 ? 0.4 + 0.4 * Math.sin(remaining / 50) : 1);
 }
 
 // ----- Baús de elite -----
@@ -5339,7 +5469,9 @@ private createLevelUpEffect() {
     }
 
     // Ignora o dano enquanto o jogador estiver invulnerável.
+    // Se um golpe teria acertado durante a esquiva, é esquiva perfeita.
     if (this.time.now < this.invulnerableUntil) {
+      this.checkContactPerfectDodge();
       return;
     }
 
@@ -5380,7 +5512,11 @@ private createLevelUpEffect() {
   // Respeita a invulnerabilidade do dash e a redução do escudo.
   private hurtPlayer(rawDamage: number) {
     if (this.gameOver) return;
-    if (this.time.now < this.invulnerableUntil) return;
+
+    if (this.time.now < this.invulnerableUntil) {
+      this.onPerfectDodge(); // só vale se a invulnerabilidade for da esquiva
+      return;
+    }
 
     const shieldIsActive = this.time.now < this.shieldActiveUntil;
 
@@ -5937,6 +6073,7 @@ private createAbilityParticles(
 
       this.invulnerableUntil =
         this.time.now + this.invulnerabilityDuration;
+      this.dodgeInvulnerableUntil = this.invulnerableUntil;
 
       this.nextDodgeTime =
         this.time.now + this.dodgeCooldown;
