@@ -77,6 +77,37 @@ type Enemy = {
   baseSpeed?: number;
 };
 
+// Potes de cura espalhados pelo mapa: quebre-os com qualquer ataque.
+type PotKind = "small" | "big";
+
+type PotDef = {
+  hp: number; // golpes para quebrar
+  healPct: number; // fração da vida máxima
+  gems: number;
+  scale: number;
+  body: number;
+  rim: number;
+  shard: number;
+};
+
+const POT_KINDS: Record<PotKind, PotDef> = {
+  small: { hp: 2, healPct: 0.08, gems: 1, scale: 1, body: 0xb45309, rim: 0xd97706, shard: 0xb45309 },
+  big: { hp: 4, healPct: 0.2, gems: 3, scale: 1.3, body: 0x0f766e, rim: 0xfbbf24, shard: 0x14b8a6 },
+};
+
+const POT_LIFETIME_MS = 45000; // some sozinho depois disso (pisca nos últimos 5 s)
+
+type Pot = {
+  x: number;
+  y: number;
+  kind: PotKind;
+  hp: number;
+  age: number; // ms (não conta pausa nem menu de melhorias)
+  nextHitAt: number; // evita 2 acertos no mesmo instante
+  container: Phaser.GameObjects.Container;
+  art: Phaser.GameObjects.Container;
+};
+
 // Baús dropados por elites: a raridade define a recompensa.
 type ChestRarity = "common" | "rare" | "epic";
 
@@ -377,6 +408,10 @@ export class ArenaScene extends Phaser.Scene {
   private chests: Chest[] = [];
   private chestsSinceEpic = 0; // "proteção de azar": aumenta a chance de épico
 
+  // Potes de cura
+  private pots: Pot[] = [];
+  private potSpawnTimer = 0;
+
   // Feedback de impacto
   private readonly critChance = 0.1; // 10% de chance de crítico
   private readonly critMultiplier = 2;
@@ -605,6 +640,8 @@ export class ArenaScene extends Phaser.Scene {
   this.resetStageEvents(false);
   this.chests = [];
   this.chestsSinceEpic = 0;
+  this.pots = [];
+  this.potSpawnTimer = 6000;
   this.chestsOpened = { common: 0, rare: 0, epic: 0 };
   this.newSynergyTitles = [];
   this.multiKillCount = 0;
@@ -1072,6 +1109,12 @@ private createEffectAnimations() {
       if (distance <= 1) {
         this.dashHitEnemies.add(enemy.id);
         this.hitEnemy(enemy, this.playerDamage * this.dashDamageMultiplier);
+      }
+    }
+
+    for (const pot of [...this.pots]) {
+      if (Math.hypot(pot.x - this.worldX, pot.y - this.worldY) <= 1) {
+        this.hitPot(pot);
       }
     }
   }
@@ -1858,6 +1901,12 @@ private updateAura() {
     if (distance > radius) continue;
 
     this.hitEnemy(enemy, damage, "aura");
+  }
+
+  for (const pot of [...this.pots]) {
+    if (Math.hypot(pot.x - this.worldX, pot.y - this.worldY) <= radius) {
+      this.hitPot(pot);
+    }
   }
 }
 
@@ -3420,6 +3469,20 @@ private drawLightning(targets: Enemy[]) {
       this.healPlayer(this.lifeStealPerHit);
       this.hitStop(35);
     }
+
+    // Potes de cura: mesma área e cone do golpe.
+    for (const pot of [...this.pots]) {
+      const dx = pot.x - this.worldX;
+      const dy = pot.y - this.worldY;
+      const distance = Math.hypot(dx, dy);
+
+      if (distance === 0 || distance > this.attackRange) continue;
+
+      const dot = (dx / distance) * facingX + (dy / distance) * facingY;
+      if (distance > 0.7 && dot < this.attackConeDot) continue;
+
+      this.hitPot(pot);
+    }
   }
 
   // Aplica dano a um inimigo (golpe, flecha, bola de fogo, dash ou explosão).
@@ -3912,6 +3975,7 @@ private updateStageSystem(delta: number) {
   this.updateEliteShots();
   this.updateChests(delta);
   this.updateFocusRing();
+  this.updatePots(delta);
 
   if (this.stagePhase === "normal") {
     this.stageElapsed += delta;
@@ -4028,6 +4092,8 @@ private startStage(stage: number) {
   this.clearAllEnemies();
   this.resetStageEvents(true);
   this.clearChests();
+  this.clearPots();
+  this.potSpawnTimer = 6000;
   this.attractAllGems();
 
   this.worldX = this.arenaSize / 2;
@@ -4704,6 +4770,253 @@ private updateFocusRing() {
     .setDepth(this.player.depth - 1)
     // Pisca no último segundo para avisar que o FOCO vai acabar.
     .setAlpha(remaining < 1000 ? 0.4 + 0.4 * Math.sin(remaining / 50) : 1);
+}
+
+// ----- Potes de cura -----
+//
+// Potes aparecem pelo mapa e quebram com qualquer ataque (golpe, flechas,
+// bola de fogo, dash, aura). Quebrar um pote cura um pouco de vida.
+// Quanto mais ferido o jogador, mais rápido e mais potes aparecem.
+
+private updatePots(delta: number) {
+  // Envelhece: some sozinho depois de 45 s e pisca nos últimos 5 s.
+  for (const pot of [...this.pots]) {
+    pot.age += delta;
+
+    const left = POT_LIFETIME_MS - pot.age;
+
+    if (left <= 0) {
+      this.removePot(pot);
+      continue;
+    }
+
+    pot.art.setAlpha(left < 5000 && Math.floor(left / 200) % 2 === 0 ? 0.4 : 1);
+  }
+
+  this.potSpawnTimer -= delta;
+  if (this.potSpawnTimer > 0) return;
+
+  const hurt = this.playerHealth / this.playerMaxHealth;
+
+  this.potSpawnTimer = hurt < 0.4 ? 8000 : hurt < 0.7 ? 15000 : 24000;
+
+  const maxPots = hurt < 0.4 ? 5 : 3;
+  if (this.pots.length >= maxPots) return;
+
+  this.spawnPot(hurt);
+}
+
+private spawnPot(hurt: number) {
+  // Ferido: mais chance de vir o pote grande.
+  const kind: PotKind = Math.random() < (hurt < 0.4 ? 0.35 : 0.15) ? "big" : "small";
+  const cfg = POT_KINDS[kind];
+
+  const margin = 1;
+  const max = this.arenaSize - margin;
+  let spot: { x: number; y: number } | undefined;
+
+  for (let attempt = 0; attempt < 30; attempt++) {
+    const angle = Phaser.Math.FloatBetween(0, Math.PI * 2);
+    const distance = Phaser.Math.FloatBetween(3.5, 9);
+    const x = this.worldX + Math.cos(angle) * distance;
+    const y = this.worldY + Math.sin(angle) * distance;
+
+    if (x < margin || y < margin || x > max || y > max) continue;
+    if (this.collidesAt(x, y)) continue;
+    if (this.pots.some((p) => Math.hypot(p.x - x, p.y - y) < 2.5)) continue;
+
+    spot = { x, y };
+    break;
+  }
+
+  if (!spot) return;
+
+  const pos = this.projectPosition(spot.x, spot.y);
+  const k = cfg.scale;
+  const outline = 0x1c0f05;
+
+  const container = this.add.container(pos.x, pos.y).setDepth(pos.y);
+
+  const shadow = this.add.ellipse(0, 2, 30 * k, 12 * k, 0x000000, 0.3);
+
+  const art = this.add.container(0, 0);
+  const body = this.add.ellipse(0, -11 * k, 24 * k, 22 * k, cfg.body).setStrokeStyle(2, outline);
+  const neck = this.add.rectangle(0, -23 * k, 12 * k, 6 * k, cfg.body).setStrokeStyle(2, outline);
+  const rim = this.add.ellipse(0, -27 * k, 18 * k, 6 * k, cfg.rim).setStrokeStyle(2, outline);
+  const band = this.add.rectangle(0, -12 * k, 22 * k, 3 * k, cfg.rim);
+  art.add([body, neck, rim, band]);
+
+  // "+" verde balançando: indica que cura.
+  const plus = this.add
+    .text(0, -44 * k, "+", {
+      fontFamily: "monospace",
+      fontSize: "16px",
+      fontStyle: "bold",
+      color: "#4ade80",
+      stroke: "#052e16",
+      strokeThickness: 3,
+    })
+    .setOrigin(0.5);
+
+  if (kind === "big") {
+    // Brilho verde no chão: o pote grande se destaca de longe.
+    container.add(this.add.ellipse(0, 2, 46 * k, 18 * k, 0x4ade80, 0.28));
+  }
+
+  container.add([shadow, art, plus]);
+  container.setScale(0);
+
+  this.tweens.add({ targets: container, scale: 1, duration: 300, ease: "Back.easeOut" });
+  this.tweens.add({ targets: plus, y: plus.y - 4, duration: 700, yoyo: true, repeat: -1, ease: "Sine.easeInOut" });
+
+  this.pots.push({
+    x: spot.x,
+    y: spot.y,
+    kind,
+    hp: cfg.hp,
+    age: 0,
+    nextHitAt: 0,
+    container,
+    art,
+  });
+}
+
+private hitPot(pot: Pot) {
+  const now = this.time.now;
+  if (now < pot.nextHitAt) return;
+
+  pot.nextHitAt = now + 120;
+  pot.hp -= 1;
+
+  this.playSfx("hit", 0.35, 1.2);
+
+  if (pot.hp > 0) {
+    // Rachou: "amassa" e volta ao normal.
+    pot.art.setScale(1.18, 0.82);
+    this.tweens.add({ targets: pot.art, scaleX: 1, scaleY: 1, duration: 140, ease: "Back.easeOut" });
+    return;
+  }
+
+  this.breakPot(pot);
+}
+
+private breakPot(pot: Pot) {
+  this.pots = this.pots.filter((other) => other !== pot);
+
+  const cfg = POT_KINDS[pot.kind];
+  const px = pot.container.x;
+  const py = pot.container.y - 12;
+
+  pot.container.destroy();
+
+  // Cacos voando.
+  for (let i = 0; i < 10; i++) {
+    const angle = Phaser.Math.FloatBetween(0, Math.PI * 2);
+    const dist = Phaser.Math.Between(18, 55);
+
+    const shard = this.add
+      .rectangle(px, py, Phaser.Math.Between(3, 6), Phaser.Math.Between(3, 6), cfg.shard)
+      .setDepth(10000)
+      .setRotation(angle);
+
+    this.tweens.add({
+      targets: shard,
+      x: px + Math.cos(angle) * dist,
+      y: py + Math.sin(angle) * dist * 0.6 + 14,
+      alpha: 0,
+      rotation: angle + 2,
+      duration: Phaser.Math.Between(350, 600),
+      ease: "Cubic.easeOut",
+      onComplete: () => shard.destroy(),
+    });
+  }
+
+  // Cura.
+  const amount = Math.max(3, Math.round(this.playerMaxHealth * cfg.healPct));
+  const before = this.playerHealth;
+
+  this.healPlayer(amount);
+
+  const healed = Math.round(this.playerHealth - before);
+  this.showHealText(healed > 0 ? `+${healed} VIDA` : "VIDA CHEIA", healed > 0 ? "#4ade80" : "#9ca3af");
+
+  // Pequenos "+" verdes voam até o jogador.
+  if (healed > 0) {
+    for (let i = 0; i < 6; i++) {
+      const spark = this.add
+        .text(px, py, "+", {
+          fontFamily: "monospace",
+          fontSize: "14px",
+          fontStyle: "bold",
+          color: "#4ade80",
+          stroke: "#052e16",
+          strokeThickness: 3,
+        })
+        .setOrigin(0.5)
+        .setDepth(10000);
+
+      this.tweens.add({
+        targets: spark,
+        x: this.player.x + Phaser.Math.Between(-10, 10),
+        y: this.player.y - 40,
+        alpha: 0.2,
+        delay: i * 40,
+        duration: Phaser.Math.Between(450, 650),
+        ease: "Cubic.easeIn",
+        onComplete: () => spark.destroy(),
+      });
+    }
+  }
+
+  // Um pouco de XP.
+  for (let i = 0; i < cfg.gems; i++) {
+    this.dropXpGem({ type: "normal", x: pot.x, y: pot.y } as Enemy);
+  }
+
+  this.cameras.main.shake(70, 0.002);
+  this.playSfx("hit", 0.5, 1.5);
+}
+
+// Pote que expirou: encolhe e some.
+private removePot(pot: Pot) {
+  this.pots = this.pots.filter((other) => other !== pot);
+
+  this.tweens.add({
+    targets: pot.container,
+    scale: 0,
+    alpha: 0,
+    duration: 250,
+    onComplete: () => pot.container.destroy(),
+  });
+}
+
+private clearPots() {
+  for (const pot of this.pots) pot.container.destroy();
+  this.pots = [];
+}
+
+// Texto flutuando sobre o jogador (ex.: "+8 VIDA").
+private showHealText(text: string, color: string) {
+  const label = this.add
+    .text(this.player.x, this.player.y - 80, text, {
+      fontFamily: "monospace",
+      fontSize: "16px",
+      fontStyle: "bold",
+      color,
+      stroke: "#052e16",
+      strokeThickness: 4,
+    })
+    .setOrigin(0.5)
+    .setDepth(10001);
+
+  this.tweens.add({
+    targets: label,
+    y: label.y - 30,
+    alpha: 0,
+    delay: 300,
+    duration: 700,
+    onComplete: () => label.destroy(),
+  });
 }
 
 // ----- Baús de elite -----
@@ -5845,6 +6158,16 @@ private updateProjectiles(delta: number) {
         }
 
         remove = true;
+      } else {
+        // Sem inimigo no caminho: o projétil pode quebrar um pote.
+        const pot = this.pots.find(
+          (p) => Math.hypot(p.x - projectile.x, p.y - projectile.y) < 0.5,
+        );
+
+        if (pot) {
+          this.hitPot(pot);
+          remove = true;
+        }
       }
     }
 
