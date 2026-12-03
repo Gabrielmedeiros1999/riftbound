@@ -1,5 +1,5 @@
 import Phaser from "phaser";
-import { saveBestWave } from "../utils/records";
+import { getBestTime, getBestWave, saveBestTime, saveBestWave } from "../utils/records";
 import { saveMatch } from "../utils/history";
 import { savePermanentStats } from "../utils/permanentStats";
 import { unlockAchievement } from "../utils/achievements";
@@ -385,6 +385,10 @@ export class ArenaScene extends Phaser.Scene {
   private slowMoLeft = 0; // ms reais restantes de câmera lenta
   private slowMoScale = 1;
 
+  // Resumo da partida (enviado ao EndScene)
+  private chestsOpened = { common: 0, rare: 0, epic: 0 };
+  private newSynergyTitles: string[] = []; // descobertas pela 1ª vez nesta partida
+
   // Esquiva perfeita
   private perfectDodges = 0; // total na partida (útil para estatísticas/conquistas)
   private focusUntil = 0; // FOCO: +30% de dano até este instante
@@ -601,6 +605,8 @@ export class ArenaScene extends Phaser.Scene {
   this.resetStageEvents(false);
   this.chests = [];
   this.chestsSinceEpic = 0;
+  this.chestsOpened = { common: 0, rare: 0, epic: 0 };
+  this.newSynergyTitles = [];
   this.multiKillCount = 0;
   this.multiKillUntil = 0;
   this.slowMoLeft = 0;
@@ -4799,6 +4805,8 @@ private openChest(chest: Chest) {
   const cfg = CHEST_RARITIES[chest.rarity];
   const rank = chest.rarity === "epic" ? 2 : chest.rarity === "rare" ? 1 : 0;
 
+  this.chestsOpened[chest.rarity] += 1;
+
   const px = chest.container.x;
   const py = chest.container.y - 16;
 
@@ -4880,6 +4888,7 @@ private clearChests() {
 
 private revealSynergy(def: { id: string; title: string; description: string }) {
   const isNew = discoverSynergy(def.id);
+  if (isNew) this.newSynergyTitles.push(def.title);
   const found = getDiscoveredSynergies().size;
   const total = SYNERGY_GUIDE.length;
   const icon = SYNERGY_GUIDE.find((e) => e.id === def.id)?.icon ?? "✨";
@@ -5038,8 +5047,13 @@ private endRun(result: "victory" | "defeat") {
   if (this.gameOver) return;
   this.gameOver = true;
 
+  // Recordes ANTES desta partida, para o EndScene comparar.
+  const previousBestWave = getBestWave();
+  const previousBestTime = getBestTime();
+
   const bestWave = saveBestWave(this.wave);
   const survivalTime = Math.floor(this.survivalMs / 1000);
+  saveBestTime(survivalTime);
 
   saveMatch({
     wave: this.wave,
@@ -5064,6 +5078,13 @@ private endRun(result: "victory" | "defeat") {
     bestWave,
     survivalTime,
     stage: this.currentStage,
+    level: this.level,
+    enemiesDefeated: this.totalEnemiesDefeated,
+    previousBestWave,
+    previousBestTime,
+    perfectDodges: this.perfectDodges,
+    newSynergies: this.newSynergyTitles,
+    chests: this.chestsOpened,
   });
 }
 
