@@ -2,6 +2,7 @@ import Phaser from "phaser";
 import { CHARACTER_CLASSES } from "../utils/characterClasses";
 import type { CharacterClass } from "../utils/characterClasses";
 import { CLASS_ABILITIES } from "../utils/abilities";
+import { getVictories } from "../utils/victories";
 
 // ---------------------------------------------------------------------------
 // Dados visuais de cada classe
@@ -211,6 +212,7 @@ export class SelectionScene extends Phaser.Scene {
     this.createBackground();
     this.createEmbers();
     this.createTitle();
+    this.createVictoryDashboard();
     this.createStage();
     this.createCards();
     this.createRandomButton();
@@ -611,6 +613,119 @@ export class SelectionScene extends Phaser.Scene {
       .setDepth(10);
 
     this.onAccent((color) => this.titleLine.setFillStyle(color));
+  }
+
+    // Painel de vitórias seguidas, centralizado entre o título e o herói.
+  private createVictoryDashboard() {
+    const { width } = this.view;
+    const stats = getVictories();
+
+    const panelW = 320;
+    const panelH = 84;
+    const left = -panelW / 2 + 16;
+    const right = panelW / 2 - 16;
+
+    const container = this.add.container(width / 2, 132).setDepth(12);
+
+    const bg = this.add
+      .rectangle(0, 0, panelW, panelH, 0x120e1a, 0.92)
+      .setStrokeStyle(2, this.accent, 0.6);
+
+    this.onAccent((color) => bg.setStrokeStyle(2, color, 0.6));
+
+    const label = this.add
+      .text(left, -panelH / 2 + 12, "VITÓRIAS SEGUIDAS", {
+        fontFamily: MONO,
+        fontSize: "10px",
+        fontStyle: "bold",
+        color: "#8a7fa0",
+      })
+      .setOrigin(0, 0.5);
+
+    const streak = this.add
+      .text(left, -8, String(stats.current), {
+        fontFamily: MONO,
+        fontSize: "34px",
+        fontStyle: "bold",
+        color: stats.current > 0 ? "#facc15" : "#6b7280",
+        stroke: "#1f102e",
+        strokeThickness: 5,
+      })
+      .setOrigin(0, 0.5);
+
+    container.add([bg, label, streak]);
+
+    if (stats.current >= 3) {
+      container.add(
+        this.add
+          .text(left + streak.width + 8, -8, "🔥", {
+            fontFamily: MONO,
+            fontSize: "24px",
+          })
+          .setOrigin(0, 0.5),
+      );
+    }
+
+    container.add(
+      this.add
+        .text(right, -12, `RECORDE ${stats.best}\nTOTAL ${stats.total}`, {
+          fontFamily: MONO,
+          fontSize: "12px",
+          color: "#c4b8da",
+          align: "right",
+          lineSpacing: 4,
+        })
+        .setOrigin(1, 0.5),
+    );
+
+    // Últimas 10 partidas: verde = vitória, vermelho = derrota, cinza = vazio.
+    const dotsY = panelH / 2 - 14;
+    const slots = 10;
+
+    for (let i = 0; i < slots; i++) {
+      const result = stats.recent[stats.recent.length - slots + i];
+      const color =
+        result === true ? 0x4ade80 : result === false ? 0xf87171 : 0x2a2338;
+
+      container.add(
+        this.add
+          .circle(left + 4 + i * 14, dotsY, 4, color)
+          .setStrokeStyle(1, 0x000000, 0.5),
+      );
+    }
+
+    container.add(
+      this.add
+        .text(left + 4 + slots * 14, dotsY, "ÚLTIMAS 10", {
+          fontFamily: MONO,
+          fontSize: "9px",
+          color: "#6b6280",
+        })
+        .setOrigin(0, 0.5),
+    );
+
+    // Entrada suave e leve pulso no número enquanto houver sequência.
+    container.setAlpha(0).setY(120);
+
+    this.tweens.add({
+      targets: container,
+      alpha: 1,
+      y: 132,
+      duration: 400,
+      delay: 250,
+      ease: "Cubic.easeOut",
+    });
+
+    if (stats.current > 0) {
+      this.tweens.add({
+        targets: streak,
+        scale: 1.08,
+        duration: 700,
+        yoyo: true,
+        repeat: -1,
+        ease: "Sine.easeInOut",
+      });
+    }
   }
 
   // Pedestal, herói, nome e descrição no centro da tela.

@@ -8,6 +8,7 @@ import { CLASS_ABILITIES } from "../utils/abilities";
 import { MobileControls, isMobileDevice } from "../utils/mobileControls";
 import { discoverSynergy, getDiscoveredSynergies } from "../utils/codex";
 import { SYNERGY_GUIDE } from "../utils/synergyGuide";
+import { getVictories, registerDefeat, registerVictory } from "../utils/victories";
 
 type DamageSource = "melee" | "arrow" | "fire" | "ice" | "lightning" | "aura" | "synergy";
 
@@ -430,6 +431,7 @@ export class ArenaScene extends Phaser.Scene {
   private nextPerfectDodgeFeedback = 0;
   private focusRing?: Phaser.GameObjects.Ellipse;
   private bossDefeated = false;
+  private victoryRegistered = false; // a sequência de vitórias já foi atualizada nesta partida
   private bossEnemy?: Enemy;
   private nextBossShotTime = 0;
   private portal?: {
@@ -634,6 +636,7 @@ export class ArenaScene extends Phaser.Scene {
   this.overtimeMs = 0;
   this.shadowSpawnTimer = 0;
   this.bossDefeated = false;
+  this.victoryRegistered = false;
   this.bossEnemy = undefined;
   this.portal = undefined;
   this.arenaTiles = [];
@@ -5347,7 +5350,22 @@ private updateBoss() {
 private onBossDefeated() {
   this.bossDefeated = true;
   this.bossEnemy = undefined;
-  this.showStageBanner("CHEFE DERROTADO!");
+
+  // A vitória conta agora, ao matar o chefe final: mesmo que o jogador morra
+  // depois para as sombras, a sequência já foi atualizada (veja endRun).
+  if (!this.victoryRegistered) {
+    this.victoryRegistered = true;
+
+    const stats = registerVictory();
+
+    this.showRewardBanner(
+      "CHEFE DERROTADO!",
+      "#facc15",
+      `VITÓRIAS SEGUIDAS: ${stats.current}  |  RECORDE: ${stats.best}`,
+    );
+  } else {
+    this.showStageBanner("CHEFE DERROTADO!");
+  }
 
   this.time.delayedCall(1200, () => {
     if (!this.gameOver) this.openPortal();
@@ -5385,6 +5403,17 @@ private endRun(result: "victory" | "defeat") {
 
   this.unlockAndNotify("first-match");
 
+  // Sequência de vitórias: se o chefe já tinha morrido, a vitória foi contada
+  // em onBossDefeated. Caso contrário (morreu antes do chefe ou para ele), zera.
+  if (!this.victoryRegistered) {
+    this.victoryRegistered = true;
+
+    if (result === "victory") registerVictory();
+    else registerDefeat();
+  }
+
+  const victories = getVictories();
+
   this.scene.start("EndScene", {
     result,
     wave: this.wave,
@@ -5398,6 +5427,8 @@ private endRun(result: "victory" | "defeat") {
     perfectDodges: this.perfectDodges,
     newSynergies: this.newSynergyTitles,
     chests: this.chestsOpened,
+    victoryStreak: victories.current,
+    bestVictoryStreak: victories.best,
   });
 }
 
